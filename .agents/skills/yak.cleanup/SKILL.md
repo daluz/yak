@@ -18,7 +18,8 @@ Never fix anything in the first phase.
 
 Read the code against [docs/SPEC.md](../../../docs/SPEC.md),
 [docs/STDLIB.md](../../../docs/STDLIB.md),
-[docs/CLI.md](../../../docs/CLI.md) and
+[docs/CLI.md](../../../docs/CLI.md),
+[docs/YAKPKG.md](../../../docs/YAKPKG.md) and
 [docs/YAKSPEC.md](../../../docs/YAKSPEC.md), which are the source of truth. Prove
 each finding with a template, a command or a test before reporting it. Look
 for these, in this order of priority:

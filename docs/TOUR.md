@@ -1997,7 +1997,7 @@ Inside a package an import path resolves from the package root rather than
 from the importing file, so every file in the package names a library the
 same way. The `dependencies` of a `yak.pkg` list other packages, each with
 the `name` it is imported under and its `source`;
-[SPEC.md](SPEC.md#packages) describes them. A package can come from a git
+[YAKPKG.md](YAKPKG.md#dependencies) describes them. A package can come from a git
 repository or an OCI registry:
 
 ```console

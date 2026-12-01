@@ -150,7 +150,7 @@ YAML, which accepts most JSON too.
 ### Package context
 
 A package can name a context file in its `yak.pkg`, as
-[`package.context`](SPEC.md#packages): a template, relative to `yak.pkg`,
+[`package.context`](YAKPKG.md#the-package-context): a template, relative to `yak.pkg`,
 that answers the context its templates read.
 
 ```yaml

@@ -814,64 +814,17 @@ itself.
 ### Packages
 
 A package is a directory with a `yak.pkg` file at its root, which names the
-package and lists what it depends on:
-
-```yaml
-package:
-  name: web                    # required; an identifier
-  version: 1.4.0               # optional
-  description: The web tier    # optional
-  context: context.yak         # optional; the package context
-dependencies:
-  - name: shared               # a package: shared.x.y is ../shared/x/y.yak
-    source: ../shared
-  - name: base                 # a module: base is third_party/base.yak
-    source: third_party/base.yak
-  - name: acme
-    source: git+https://github.com/acme/lib.git
-    version: ^1.2.0
-```
-
-Each dependency has a `name`, the import path it goes under, and a `source`,
-its location: a local path, relative to `yak.pkg`, or a [remote
-package](#remote-packages). A remote package also has a `version`, the
-versions of it the package accepts; a local path has none.
+package and lists what it depends on; [YAKPKG.md](YAKPKG.md) describes the
+file. Each dependency has a `name`, the import path it goes under, and a
+`source`, its location: a local path, relative to `yak.pkg`, or a [remote
+package](#remote-packages).
 
 A file belongs to the package of the nearest `yak.pkg` in its directory or
 above. A file in no package is a module all the same.
 
-`package.context` names the package's context file, a template relative to
-`yak.pkg` and beneath it. A template the package holds is not rendered
-against the [context](#context) the rendering is given, but against what the
-context file renders when it is evaluated against that context. The context
-file can fill in defaults, pick them by what the context says, compute values
-every template shares, and check the context with a
-[`schema $$`](#the-document-and-the-context):
-
-```yaml
-import { std.files, std.yaml }
-
-schema* $$ =
-  env: "dev" | "prod" = "dev"
-
-let load = (f) => yaml.decode(files.read(f))
-
-<<: load("defaults.yaml")
-<<: if $$.env == "prod" then load("prod.yaml") else {}
-<<: $$
-fullname: "\($$.env)-\(.name)"
-```
-
-What the context file renders is read back as a context file is, so a
-template sees plain data: hidden and `:?` entries are left out, and a function
-is an error. It must be a mapping, and several documents merge in order. The
-context file is evaluated as any template is, so `$filepath` names it and
-`$yak.format` is `yaml`, the format it is read back from. Rendering the context
-file itself renders it against the context it is given.
-
-Only the package of the template being rendered evaluates its context file: a
-module it imports reads the importer's context, whatever package the module is
-in.
+A template the package holds is rendered against what the package's
+[context file](YAKPKG.md#the-package-context) renders, when it names one,
+rather than against the [context](#context) the rendering is given.
 
 ### Resolution
 
@@ -1610,7 +1563,8 @@ comprehension is built; the element stays lazy.
 
 `$context`, `$ctx` or `$$` is a mapping of data supplied from outside the
 template. It is shared by every document, and when the template's
-[package](#packages) has a context file, it is what that file renders.
+[package](#packages) has a [context file](YAKPKG.md#the-package-context), it
+is what that file renders.
 
 Context data is plain YAML or JSON, not yak: a `\(` in a context string is a
 `\(`, and an unquoted scalar is the string YAML reads it as. Several sources
