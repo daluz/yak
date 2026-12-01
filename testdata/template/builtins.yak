@@ -31,6 +31,14 @@ service:
   selector:? nempty($$.selector)
   region:? nempty($$?.region)
 
+## nullif turns a value into null when the predicate answers true for it, so
+## nempty(v) is nullif(v, empty).
+nulled:
+  zero:? nullif(0, (n) => n == 0)
+  kept: nullif(3, (n) => n == 0)
+  labels:? nullif($$.labels, empty)
+  selector:? nullif($$.selector, empty)
+
 ## prune leaves out empty values at any depth, and the collections that only
 ## held empty values with them. 0 and false stay, and so does a hidden entry
 ## that is not empty.

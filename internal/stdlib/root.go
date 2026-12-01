@@ -17,6 +17,7 @@ func init() {
 		builtin("size", valueParam, size),
 		builtin("empty", valueParam, empty),
 		builtin("nempty", valueParam, nempty),
+		builtin("nullif", params("value", "predicate"), nullif),
 		builtin("prune", valueParam, prune),
 		builtin("render", append(params("value"), optional("format", &ast.Null{})), renderValue),
 		builtin("fail", params("message"), fail),
@@ -66,6 +67,29 @@ func nempty(c call) (eval.Value, error) {
 		return nil, err
 	}
 	if isEmpty(v) {
+		return eval.Null{}, nil
+	}
+	return v, nil
+}
+
+func nullif(c call) (eval.Value, error) {
+	v, err := c.value(0)
+	if err != nil {
+		return nil, err
+	}
+	pred, err := c.value(1)
+	if err != nil {
+		return nil, err
+	}
+	r, err := eval.Call(pred, c.pos(1), v)
+	if err != nil {
+		return nil, err
+	}
+	b, ok := r.(eval.Bool)
+	if !ok {
+		return nil, c.errorf(1, "needs a predicate that answers a boolean, found %s", r.TypeName())
+	}
+	if b {
 		return eval.Null{}, nil
 	}
 	return v, nil

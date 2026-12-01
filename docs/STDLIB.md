@@ -46,6 +46,7 @@ same as leaving the argument out. A binding of the same name
 | `size(value)` | How much is in a sequence, a mapping, or a string. |
 | `empty(value)` | Whether the value is `null`, `{}`, `[]` or `""`. |
 | `nempty(value)` | `null` when `empty(value)`, and the value itself otherwise. |
+| `nullif(value, predicate)` | `null` when `predicate` answers `true` for `value`, and the value itself otherwise. |
 | `prune(value)` | `value` without the items and entries that are empty, at any depth. |
 | `render(value, format = null)` | `value` as a string in the output format `format`, or in YAML when there is none. |
 | `fail(message)` | Nothing: it stops the render with `message`. |
@@ -72,6 +73,15 @@ labels:? nempty($$?.labels)
 
 With a context of `{labels: {}}` that entry is left out, while `{labels: {app:
 web}}` renders it.
+
+`nullif` is the same with a test of your own: `predicate` is a function of
+one parameter that must answer a boolean, so `nempty(value)` is
+`nullif(value, empty)`. Unlike SQL's `NULLIF`, it takes a predicate rather
+than a value to compare with:
+
+```yaml
+replicas:? nullif($$?.replicas, (n) => n == 0)
+```
 
 `prune` accepts anything and empties a collection from the inside out: a
 sequence or mapping is pruned first and then left out if nothing remains in

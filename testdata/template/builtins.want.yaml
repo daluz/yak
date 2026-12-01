@@ -21,6 +21,11 @@ service:
   selector:
     app: web
     tier: frontend
+nulled:
+  kept: 3
+  selector:
+    app: web
+    tier: frontend
 pruned:
   nested:
     a: 1

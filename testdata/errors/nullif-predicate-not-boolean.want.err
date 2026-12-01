@@ -1,0 +1,1 @@
+nullif-predicate-not-boolean.yak:1:19: "nullif" needs a predicate that answers a boolean, found integer

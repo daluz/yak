@@ -1192,7 +1192,8 @@ A section like this writes several documents, so it has no `$`.
 
 A handful of functions need no import. `size` measures a sequence, a mapping
 or a string, `empty` asks whether a value is `null` or has nothing in it, and
-`nempty` turns an empty value into `null`, which pairs with `:?`. `prune`
+`nempty` turns an empty value into `null`, which pairs with `:?`; `nullif`
+does the same for any value its predicate answers `true` for. `prune`
 removes the empty values from inside a collection, however deep. Given a
 context of
 `{labels: {}, annotations: {team: platform}}`:
@@ -1213,6 +1214,7 @@ letters: size("café")
 nothing: empty("")
 labels:? nempty($$?.labels)
 annotations:? nempty($$?.annotations)
+replicas:? nullif(0, (n) => n == 0)
 metadata: prune({labels: $$.labels, owner: "", team: [$$.annotations.team, null]})
 ```
 
@@ -1236,7 +1238,8 @@ metadata:
 
 `size` counts characters rather than bytes, and the empty `labels` from the
 context was dropped instead of rendering as `{}`, both at the top and inside
-`metadata`.
+`metadata`. `replicas` was dropped too, since its predicate answered `true`
+for `0`.
 
 `render` turns a value into the text an output format would write for it,
 YAML unless another is named. A ConfigMap, which holds whole files as
