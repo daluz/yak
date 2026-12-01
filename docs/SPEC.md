@@ -782,7 +782,7 @@ import {
 ```
 
 A file in no [package](#packages), which includes a
-[spec file](CLI.md#yak-spec-render), can also import a module by its file
+[spec file](YAKSPEC.md), can also import a module by its file
 path, written as a string with no interpolation. The path is relative to the
 importing file's directory and must lie beneath it, so it cannot be absolute
 or climb out with `..`. It must end in `.yak` or `.yakl`, and the module must
@@ -973,7 +973,7 @@ but for hidden ones and its `vendor/`. Its `yak.lock` travels with it, so a
 package that depends on it vendors the same dependencies it was built with.
 
 A remote package fetched on its own, to [render](CLI.md#rendering-a-remote-package)
-it or from a [spec file](CLI.md#yak-spec), has no version to pick a tag, so
+it or from a [spec file](YAKSPEC.md#packages), has no version to pick a tag, so
 its source names what to fetch instead: a git package ends in `@REF`, a
 branch, tag or commit (the default branch when left out), and an OCI package
 in `:TAG` or `@sha256:DIGEST`:

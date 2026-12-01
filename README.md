@@ -94,6 +94,7 @@ The last command writes `build/app.toml`.
   `std` modules.
 - [The command line](docs/CLI.md) documents the commands, flags, context files
   and output formats.
+- [YakSpec files](docs/YAKSPEC.md) describe what a release renders.
 
 ## Development
 

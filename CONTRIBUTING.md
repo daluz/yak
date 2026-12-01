@@ -23,6 +23,7 @@ These documents are the source of truth for behavior:
 - [docs/STDLIB.md](docs/STDLIB.md): the built-in functions and the `std` modules.
 - [docs/CLI.md](docs/CLI.md): the commands, flags, context files and output
   formats.
+- [docs/YAKSPEC.md](docs/YAKSPEC.md): the spec file format.
 
 [docs/TOUR.md](docs/TOUR.md) introduces the language one feature at a time.
 When a language feature is added or changed, update the tour along with the

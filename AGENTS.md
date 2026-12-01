@@ -10,10 +10,11 @@ the standard library conventions.
 
 ## Rules
 
-- [docs/SPEC.md](docs/SPEC.md), [docs/STDLIB.md](docs/STDLIB.md) and
-  [docs/CLI.md](docs/CLI.md) are the source of truth for behavior. When a
-  language feature is added or changed, update the spec and
-  [docs/TOUR.md](docs/TOUR.md) together, and run `make test-docs`.
+- [docs/SPEC.md](docs/SPEC.md), [docs/STDLIB.md](docs/STDLIB.md),
+  [docs/CLI.md](docs/CLI.md) and [docs/YAKSPEC.md](docs/YAKSPEC.md) are the
+  source of truth for behavior. When a language feature is added or changed,
+  update the spec and [docs/TOUR.md](docs/TOUR.md) together, and run
+  `make test-docs`.
 - Prefer a `testdata/` fixture over a hand-written test, and review the diff
   `make update` produces instead of trusting it.
 - Run `make check` before finishing.

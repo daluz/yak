@@ -2424,4 +2424,4 @@ log_level = "info"
 
 The spec file sets every option itself, such as `format`, `strict` and
 `skipSchemaChecks`, so `yak spec render` takes no flags.
-[CLI.md](CLI.md#yak-spec) lists every key.
+[YAKSPEC.md](YAKSPEC.md#keys) lists every key.
