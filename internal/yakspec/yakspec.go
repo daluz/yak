@@ -1,6 +1,6 @@
 // Package yakspec reads a spec file: a .yakspec file that names the packages
-// "yak spec render" renders, the context each is rendered against, the
-// options they are rendered with and where each template's output goes.
+// "yak spec render" renders, the context each is rendered against and the
+// options they are rendered with.
 //
 // A spec file is written in yak, but it is no module and belongs to no
 // package. It is evaluated outside strict mode against an empty context, and
@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/daluz/yak/internal/ast"
@@ -43,12 +42,9 @@ type Spec struct {
 	KeepNullDocuments  bool
 	SkipSchemaChecks   bool
 	SkipPackageContext bool
-	SkipRenderDeps     bool
 	NonStrict          bool
 	PlainHTTP          bool
 	Packages           []*Package
-	// rules are the top-level ones, which every package shares.
-	rules []*module.Rule
 }
 
 // Package is one entry of packages.
@@ -59,35 +55,6 @@ type Package struct {
 	// Context is what the package is rendered against: its own context
 	// merged over the top-level one.
 	Context *eval.Object
-	// own are the rules the package's entry gives.
-	own []*module.Rule
-	// rules are own followed by the top-level ones it does not override.
-	rules []*module.Rule
-	label string
-}
-
-// Rules answers the rules that send the package's templates and included
-// files where they go, relative to Output: its own, then the top-level ones
-// it does not override. The longest that covers a file decides.
-func (p *Package) Rules() []*module.Rule { return p.rules }
-
-// CheckRules refuses a rule that covered no file, once every file has been
-// placed by Rules: a top-level rule must cover one in some package, and a
-// package's own rule one in that package.
-func (s *Spec) CheckRules() error {
-	for _, r := range s.rules {
-		if !r.Used() {
-			return fmt.Errorf("%s: render.rules: %s covers no template or included file in any package, or every package overrides it", s.Path, r.Key)
-		}
-	}
-	for _, p := range s.Packages {
-		for _, r := range p.own {
-			if !r.Used() {
-				return fmt.Errorf("%s: %s.render.rules: %s covers no template or included file of %s", s.Path, p.label, r.Key, p.Source)
-			}
-		}
-	}
-	return nil
 }
 
 // Load reads the spec file at path, which must end in Ext.
@@ -225,8 +192,6 @@ func decode(file string, v eval.Value) (*Spec, error) {
 			s.SkipSchemaChecks, err = d.boolean(name, v)
 		case "skipPackageContext":
 			s.SkipPackageContext, err = d.boolean(name, v)
-		case "skipRenderDeps":
-			s.SkipRenderDeps, err = d.boolean(name, v)
 		case "plainHttp":
 			s.PlainHTTP, err = d.boolean(name, v)
 		case "strict":
@@ -235,13 +200,11 @@ func decode(file string, v eval.Value) (*Spec, error) {
 			s.NonStrict = !strict
 		case "context":
 			context, err = d.mapping(name, v)
-		case "render":
-			s.rules, err = d.render(name, v)
 		case "packages":
 			s.Packages, err = d.packages(name, v)
 		default:
 			return nil, d.errorf(name, "is not a key of a spec file; it takes spec, output, format, strict, "+
-				"keepNullDocuments, skipSchemaChecks, skipPackageContext, skipRenderDeps, plainHttp, context, render and packages")
+				"keepNullDocuments, skipSchemaChecks, skipPackageContext, plainHttp, context and packages")
 		}
 		if err != nil {
 			return nil, err
@@ -261,12 +224,6 @@ func decode(file string, v eval.Value) (*Spec, error) {
 		var err error
 		if p.Context, err = eval.Merge(context, p.Context); err != nil {
 			return nil, err
-		}
-		p.rules = append([]*module.Rule(nil), p.own...)
-		for _, r := range s.rules {
-			if !slices.ContainsFunc(p.own, func(o *module.Rule) bool { return o.Key == r.Key }) {
-				p.rules = append(p.rules, r)
-			}
 		}
 	}
 	return s, nil
@@ -288,7 +245,7 @@ func (d decoder) packages(key string, v eval.Value) ([]*Package, error) {
 		if err != nil {
 			return nil, err
 		}
-		p := &Package{Context: eval.NewObject(), label: label}
+		p := &Package{Context: eval.NewObject()}
 		for _, f := range o.Fields() {
 			v, err := f.Value.Value()
 			if err != nil {
@@ -303,10 +260,8 @@ func (d decoder) packages(key string, v eval.Value) ([]*Package, error) {
 				}
 			case "context":
 				p.Context, err = d.mapping(k, v)
-			case "render":
-				p.own, err = d.render(k, v)
 			default:
-				err = d.errorf(k, "is not a key of a package; it takes source, context and render")
+				err = d.errorf(k, "is not a key of a package; it takes source and context")
 			}
 			if err != nil {
 				return nil, err
@@ -318,56 +273,4 @@ func (d decoder) packages(key string, v eval.Value) ([]*Package, error) {
 		pkgs = append(pkgs, p)
 	}
 	return pkgs, nil
-}
-
-// render reads a render mapping, which takes rules alone.
-func (d decoder) render(key string, v eval.Value) ([]*module.Rule, error) {
-	o, err := d.mapping(key, v)
-	if err != nil {
-		return nil, err
-	}
-	var rules []*module.Rule
-	for _, f := range o.Fields() {
-		v, err := f.Value.Value()
-		if err != nil {
-			return nil, err
-		}
-		k := key + "." + f.Name
-		if f.Name != "rules" {
-			return nil, d.errorf(k, "is not a key of render; it takes rules")
-		}
-		if rules, err = d.rules(k, v); err != nil {
-			return nil, err
-		}
-	}
-	return rules, nil
-}
-
-func (d decoder) rules(key string, v eval.Value) ([]*module.Rule, error) {
-	o, err := d.mapping(key, v)
-	if err != nil {
-		return nil, err
-	}
-	var rules []*module.Rule
-	for _, f := range o.Fields() {
-		v, err := f.Value.Value()
-		if err != nil {
-			return nil, err
-		}
-		k := key + ": " + f.Name
-		var r *module.Rule
-		switch to := v.(type) {
-		case eval.Null:
-			r, err = module.NewRule(f.Name, "", true)
-		case eval.String:
-			r, err = module.NewRule(f.Name, string(to), false)
-		default:
-			return nil, d.errorf(k, "must be sent to a path or to null, found %s", to.TypeName())
-		}
-		if err != nil {
-			return nil, d.errorf(k, "%v", err)
-		}
-		rules = append(rules, r)
-	}
-	return rules, nil
 }

@@ -43,7 +43,8 @@ func vendored(root, key string) (string, string, bool) {
 
 // A Source is a remote package, written as
 // git+SCHEME://HOST/REPOSITORY[//DIR][@REF] or
-// oci://REGISTRY/REPOSITORY(:TAG|@DIGEST).
+// oci://REGISTRY/REPOSITORY[:TAG|@DIGEST]. A dependency names no ref; its
+// version picks one.
 type Source struct {
 	// OCI marks a package in an OCI registry rather than a git repository.
 	OCI bool
@@ -55,7 +56,7 @@ type Source struct {
 	Dir string
 	// Ref is the branch, tag or commit to check out, or "" for the
 	// repository's default branch; for an OCI package, the tag or the
-	// digest.
+	// digest, or "" for none.
 	Ref string
 	// Key names the repository beneath VendorDir: its host and path.
 	Key string
@@ -127,10 +128,7 @@ func parseOCI(target, rest string) (Source, error) {
 		repo, ref = repo[:i], repo[i+1:]
 	}
 	if registry == "" || repo == "" || path.Clean(repo) != repo || strings.HasPrefix(repo, "..") {
-		return Source{}, fmt.Errorf("%s: names no repository; write oci://REGISTRY/REPOSITORY:TAG", target)
-	}
-	if ref == "" {
-		return Source{}, fmt.Errorf("%s: names no tag or digest; write oci://REGISTRY/REPOSITORY:TAG", target)
+		return Source{}, fmt.Errorf("%s: names no repository; write oci://REGISTRY/REPOSITORY", target)
 	}
 	host, _, _ := strings.Cut(registry, ":")
 	return Source{OCI: true, Repo: registry + "/" + repo, Ref: ref, Key: host + "/" + repo}, nil

@@ -32,6 +32,21 @@ func git(dir string, args ...string) (string, error) {
 	return string(out), nil
 }
 
+// gitTags answers the tags of the repository of src.
+func gitTags(src module.Source) ([]string, error) {
+	out, err := git("", "ls-remote", "--tags", "--refs", "--", src.Repo)
+	if err != nil {
+		return nil, err
+	}
+	var tags []string
+	for line := range strings.Lines(out) {
+		if _, ref, ok := strings.Cut(strings.TrimSpace(line), "\trefs/tags/"); ok {
+			tags = append(tags, ref)
+		}
+	}
+	return tags, nil
+}
+
 // checkout clones the repository of src into dir and checks out rev, a
 // branch, tag or commit, or the default branch when rev is empty. It
 // answers the commit checked out.

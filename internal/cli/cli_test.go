@@ -707,271 +707,28 @@ func TestRenderDirectorySkipsTheVendorDirectory(t *testing.T) {
 	}
 }
 
-// renderingPackages writes, beneath a fresh directory, the package app and
-// the packages it depends on, and answers the directory. app renders web,
-// which renders db as its own yak.pkg says, the module base, and local,
-// which lies beneath app; it only imports shared. db renders x, which web
-// does not ask for.
-func renderingPackages(t *testing.T, appPkg string) string {
-	t.Helper()
+func TestRenderPackageRendersOnlyItsOwnTemplates(t *testing.T) {
 	dir := t.TempDir()
-	write(t, dir, "app/yak.pkg", appPkg)
-	write(t, dir, "app/app.yak", "app: true\n")
+	write(t, dir, "app/yak.pkg", "package:\n  name: app\ndependencies:\n  - {name: web, source: ../web}\n  - {name: base, source: ../base.yak}\n")
+	write(t, dir, "app/app.yak", "import web.service\nname: service.name\n")
+	write(t, dir, "app/deploy/d.yak", "d: true\n")
 	write(t, dir, "app/local/yak.pkg", "package:\n  name: local\n")
 	write(t, dir, "app/local/l.yak", "local: true\n")
-	write(t, dir, "shared/yak.pkg", "package:\n  name: shared\n")
-	write(t, dir, "shared/s.yak", "shared: true\n")
+	write(t, dir, "web/yak.pkg", "package:\n  name: web\n")
+	write(t, dir, "web/service.yak", "name: \"web\"\n")
 	write(t, dir, "base.yak", "base: true\n")
-	write(t, dir, "web/yak.pkg", `package:
-  name: web
-  context: context.yak
-dependencies:
-  db:
-    source: ../db
-    render:
-      rules:
-        "/": "databases/"
-`)
-	write(t, dir, "web/context.yak", "<<: $$\nfullname: \"web-\\($$.env)\"\n")
-	write(t, dir, "web/service.yak", "name: $$.fullname\n")
-	write(t, dir, "web/tests/smoke.yak", "smoke: true\n")
-	write(t, dir, "db/yak.pkg", "package:\n  name: db\ndependencies:\n  x:\n    source: ../x\n    render: true\n")
-	write(t, dir, "db/db.yak", "db: $$.env\n")
-	write(t, dir, "x/yak.pkg", "package:\n  name: x\n")
-	write(t, dir, "x/x.yak", "x: true\n")
-	write(t, dir, "prod.yaml", "env: prod\n")
-	return dir
-}
-
-const appRendersItsDependencies = `package:
-  name: app
-dependencies:
-  shared: ../shared
-  web:
-    source: ../web
-    render:
-      rules:
-        "/": "manifests/web/"
-        "/tests/": null
-      transitive: true
-  base:
-    source: ../base.yak
-    render: true
-  local:
-    source: local
-    render: true
-`
-
-func TestRenderDependencies(t *testing.T) {
-	dir := renderingPackages(t, appRendersItsDependencies)
-	out := filepath.Join(dir, "out")
-
-	if _, err := run(t, "render", filepath.Join(dir, "app"), "--output-dir", out, "-c", filepath.Join(dir, "prod.yaml")); err != nil {
-		t.Fatalf("render returned error: %v", err)
-	}
-	want := map[string]string{
-		"app.yaml":                   "app: true\n",
-		"manifests/web/service.yaml": "name: web-prod\n",
-		"web/databases/db.yaml":      "db: prod\n",
-		"base/base.yaml":             "base: true\n",
-		"local/l.yaml":               "local: true\n",
-	}
-	if got := readAll(t, out); !maps.Equal(got, want) {
-		t.Errorf("wrote %v, want %v", got, want)
-	}
-}
-
-func TestRenderDependenciesAsTheRootSays(t *testing.T) {
-	dir := renderingPackages(t, `package:
-  name: app
-dependencies:
-  web:
-    source: ../web
-    render:
-      transitive:
-        db:
-          rules: {"/": "dbs/"}
-          transitive: [x]
-`)
-	out := filepath.Join(dir, "out")
-
-	if _, err := run(t, "render", filepath.Join(dir, "app"), "--output-dir", out, "-c", filepath.Join(dir, "prod.yaml")); err != nil {
-		t.Fatalf("render returned error: %v", err)
-	}
-	want := map[string]string{
-		"app.yaml":             "app: true\n",
-		"local/l.yaml":         "local: true\n",
-		"web/service.yaml":     "name: web-prod\n",
-		"web/tests/smoke.yaml": "smoke: true\n",
-		"dbs/db.yaml":          "db: prod\n",
-		"web/db/x/x.yaml":      "x: true\n",
-	}
-	if got := readAll(t, out); !maps.Equal(got, want) {
-		t.Errorf("wrote %v, want %v", got, want)
-	}
-}
-
-func TestRenderSkipsDependencies(t *testing.T) {
-	dir := renderingPackages(t, appRendersItsDependencies)
-	app, out := filepath.Join(dir, "app"), filepath.Join(dir, "out")
-
-	if _, err := run(t, "render", app, "-O"); err == nil || !strings.Contains(err.Error(), "need --output-dir; or give --skip-render-deps") {
-		t.Errorf("render -O: error = %v, want --output-dir asked for", err)
-	}
-	if _, err := run(t, "render", app, "--output-dir", out, "--skip-render-deps"); err != nil {
-		t.Fatalf("render returned error: %v", err)
-	}
-	want := map[string]string{"app.yaml": "app: true\n", "local/l.yaml": "local: true\n"}
-	if got := readAll(t, out); !maps.Equal(got, want) {
-		t.Errorf("wrote %v, want %v", got, want)
-	}
-}
-
-func TestRenderDependenciesRefuses(t *testing.T) {
-	const pkg = "package:\n  name: app\ndependencies:\n"
-	for _, tc := range []struct {
-		name, deps, want string
-	}{
-		{"a dependency that renders the package", "  web:\n    source: ../web\n    render: {transitive: true}\n",
-			"renders itself through its dependencies"},
-		{"two dependencies writing one file",
-			"  db:\n    source: ../db\n    render: {rules: {\"/\": \"/\"}}\n  x:\n    source: ../x\n    render: {rules: {\"x.yak\": \"db.yaml\"}}\n",
-			"would both write"},
-		{"a rule that covers nothing", "  db:\n    source: ../db\n    render: {rules: {\"deploy/\": \"k8s/\"}}\n",
-			"dependencies.db.render.rules: deploy/ covers no template or included file of"},
-		{"a transitive dependency that is not one", "  db:\n    source: ../db\n    render: {transitive: [nope]}\n",
-			`has no dependency "nope"`},
-		{"a library", "  lib:\n    source: ../lib.yakl\n    render: true\n", "is a library, which can be imported but not rendered"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			write(t, dir, "app/yak.pkg", pkg+tc.deps)
-			write(t, dir, "app/app.yak", "app: true\n")
-			write(t, dir, "web/yak.pkg", "package:\n  name: web\ndependencies:\n  app:\n    source: ../app\n    render: {transitive: true}\n")
-			write(t, dir, "web/web.yak", "web: true\n")
-			write(t, dir, "db/yak.pkg", "package:\n  name: db\n")
-			write(t, dir, "db/db.yak", "db: true\n")
-			write(t, dir, "x/yak.pkg", "package:\n  name: x\n")
-			write(t, dir, "x/x.yak", "x: true\n")
-			write(t, dir, "lib.yakl", "a: 1\n")
-			out := filepath.Join(dir, "out")
-
-			_, err := run(t, "render", filepath.Join(dir, "app"), "--output-dir", out)
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("error = %v, want it to mention %q", err, tc.want)
-			}
-			if _, err := os.Stat(out); err == nil {
-				t.Error("an output was written")
-			}
-		})
-	}
-}
-
-func TestRenderPackageRulesAndIncludes(t *testing.T) {
-	dir := t.TempDir()
-	write(t, dir, "yak.pkg", `package:
-  name: dsx
-render:
-  rules:
-    "/": "manifests/"
-    "tests/": null
-    "crds/": "/crds/"
-    "README.md": "docs/README.md"
-  includes:
-    - crds/
-    - README.md
-    - /static/raw.yak
-`)
-	write(t, dir, "app.yak", "app: true\n")
-	write(t, dir, "tests/smoke.yak", "smoke: true\n")
-	write(t, dir, "crds/a.yaml", "a: {b: 1}\n")
-	write(t, dir, "crds/sub/c.json", "{\"c\": 1}\n")
-	write(t, dir, "crds/.hidden", "hidden\n")
-	write(t, dir, "README.md", "# dsx\n")
-	write(t, dir, "static/raw.yak", "raw: $$.missing\n")
-	out := filepath.Join(dir, "out")
-
-	if _, err := run(t, "render", dir, "-O"); err == nil || !strings.Contains(err.Error(), "has render rules or includes, which need --output-dir") {
-		t.Errorf("render -O: error = %v, want --output-dir asked for", err)
-	}
-	if _, err := run(t, "render", dir, "--output-dir", out); err != nil {
-		t.Fatalf("render returned error: %v", err)
-	}
-	want := map[string]string{
-		"manifests/app.yaml":       "app: true\n",
-		"manifests/static/raw.yak": "raw: $$.missing\n",
-		"crds/a.yaml":              "a: {b: 1}\n",
-		"crds/sub/c.json":          "{\"c\": 1}\n",
-		"docs/README.md":           "# dsx\n",
-	}
-	if got := readAll(t, out); !maps.Equal(got, want) {
-		t.Errorf("wrote %v, want %v", got, want)
-	}
-}
-
-func TestRenderDependencyRulesOverThePackagesOwn(t *testing.T) {
-	dir := t.TempDir()
-	write(t, dir, "app/yak.pkg", `package:
-  name: app
-dependencies:
-  web:
-    source: ../web
-    render:
-      rules:
-        "crds/": "web-crds/"
-`)
-	write(t, dir, "app/app.yak", "app: true\n")
-	write(t, dir, "web/yak.pkg", `package:
-  name: web
-render:
-  rules:
-    "/": "manifests/"
-  includes: [crds/]
-`)
-	write(t, dir, "web/service.yak", "service: true\n")
-	write(t, dir, "web/crds/a.yaml", "a: 1\n")
 	out := filepath.Join(dir, "out")
 
 	if _, err := run(t, "render", filepath.Join(dir, "app"), "--output-dir", out); err != nil {
 		t.Fatalf("render returned error: %v", err)
 	}
 	want := map[string]string{
-		"app.yaml":                   "app: true\n",
-		"web-crds/a.yaml":            "a: 1\n",
-		"web/manifests/service.yaml": "service: true\n",
+		"app.yaml":      "name: web\n",
+		"deploy/d.yaml": "d: true\n",
+		"local/l.yaml":  "local: true\n",
 	}
 	if got := readAll(t, out); !maps.Equal(got, want) {
 		t.Errorf("wrote %v, want %v", got, want)
-	}
-}
-
-func TestRenderPackageRulesAndIncludesRefuses(t *testing.T) {
-	for _, tc := range []struct {
-		name, render, want string
-	}{
-		{"a missing include", "  includes: [gone.txt]\n", "render.includes: gone.txt does not exist"},
-		{"a directory written as a file", "  includes: [crds]\n", "crds is a directory; write it with a trailing /"},
-		{"a file written as a directory", "  includes: [app.yaml/]\n", "app.yaml/ is not a directory"},
-		{"an include and a template writing one file", "  includes: [app.yaml]\n", "would both write"},
-		{"a rule that covers nothing", "  rules: {\"deploy/\": \"k8s/\"}\n",
-			"render.rules: deploy/ covers no template or included file of the package"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			write(t, dir, "yak.pkg", "package:\n  name: web\nrender:\n"+tc.render)
-			write(t, dir, "app.yak", "app: true\n")
-			write(t, dir, "app.yaml", "app: false\n")
-			write(t, dir, "crds/a.yaml", "a: 1\n")
-			out := filepath.Join(t.TempDir(), "out")
-
-			_, err := run(t, "render", dir, "--output-dir", out)
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("error = %v, want it to mention %q", err, tc.want)
-			}
-			if _, err := os.Stat(out); err == nil {
-				t.Error("an output was written")
-			}
-		})
 	}
 }
 
@@ -1098,7 +855,7 @@ func TestPackageAddAndRemove(t *testing.T) {
 			t.Fatalf("yak %s: %v", strings.Join(args, " "), err)
 		}
 	}
-	want := "package:\n  name: web\ndependencies:\n  shared: ../shared\n  settings: ../base.yak\n"
+	want := "package:\n  name: web\ndependencies:\n  - name: shared\n    source: ../shared\n  - name: settings\n    source: ../base.yak\n"
 	if got, _ := os.ReadFile(filepath.Join(dir, "yak.pkg")); string(got) != want {
 		t.Errorf("yak.pkg = %q, want %q", got, want)
 	}
@@ -1107,30 +864,9 @@ func TestPackageAddAndRemove(t *testing.T) {
 			t.Fatalf("yak %s: %v", strings.Join(args, " "), err)
 		}
 	}
-	want = "package:\n  name: web\ndependencies: {}\n"
+	want = "package:\n  name: web\ndependencies: []\n"
 	if got, _ := os.ReadFile(filepath.Join(dir, "yak.pkg")); string(got) != want {
 		t.Errorf("yak.pkg = %q, want %q", got, want)
-	}
-}
-
-func TestPackageAddRender(t *testing.T) {
-	dir := project(t)
-	write(t, dir, "../shared/yak.pkg", "package:\n  name: shared\n")
-	write(t, dir, "../lib.yakl", "a: 1\n")
-	t.Chdir(dir)
-
-	if _, err := run(t, "add", "--render", "../shared"); err != nil {
-		t.Fatalf("yak add --render: %v", err)
-	}
-	want := "package:\n  name: web\ndependencies:\n  shared:\n    source: ../shared\n    render: true\n"
-	if got, _ := os.ReadFile(filepath.Join(dir, "yak.pkg")); string(got) != want {
-		t.Errorf("yak.pkg = %q, want %q", got, want)
-	}
-	if _, err := run(t, "add", "--render", "../lib.yakl"); err == nil || !strings.Contains(err.Error(), "is a library") {
-		t.Errorf("error = %v, want the library refused", err)
-	}
-	if got, _ := os.ReadFile(filepath.Join(dir, "yak.pkg")); string(got) != want {
-		t.Errorf("yak.pkg = %q after a refused add, want it left alone", got)
 	}
 }
 
@@ -1233,17 +969,10 @@ context:
   env: env.get("YAK_TEST_ENV")
   region: "eu"
   replicas: 2
-render:
-  rules:
-    "tests/": null
 packages:
   - source: "web"
     context:
       replicas: 4
-    render:
-      rules:
-        "/": "manifests/"
-        "deploy/app.toml.yak": "config/web.json"
   - source: "db"
 `)
 
@@ -1251,73 +980,13 @@ packages:
 		t.Fatalf("render returned error: %v", err)
 	}
 	want := map[string]string{
-		"manifests/service.yaml":    "name: prod-web\nreplicas: 4\n",
-		"manifests/deploy/app.yaml": "app: prod-web\n",
-		"config/web.json":           "{\n  \"region\": \"eu\"\n}\n",
-		"db/db.yaml":                "db: prod\nreplicas: 2\n",
+		"web/service.yaml":     "name: prod-web\nreplicas: 4\n",
+		"web/deploy/app.yaml":  "app: prod-web\n",
+		"web/deploy/app.toml":  "region = \"eu\"\n",
+		"web/tests/smoke.yaml": "smoke: true\n",
+		"db/db.yaml":           "db: prod\nreplicas: 2\n",
+		"db/tests/db.yaml":     "test: true\n",
 	}
-	got := readAll(t, filepath.Join(dir, "build"))
-	if len(got) != len(want) {
-		t.Errorf("wrote %v, want %v", got, want)
-	}
-	for name, w := range want {
-		if got[name] != w {
-			t.Errorf("%s = %q, want %q", name, got[name], w)
-		}
-	}
-}
-
-func TestRenderSpecRendersDependencies(t *testing.T) {
-	dir := renderingPackages(t, appRendersItsDependencies)
-	spec := write(t, dir, "release.yakspec", `context: {env: "prod"}
-packages:
-  - source: "app"
-    render: {rules: {"/": "top/"}}
-`)
-	skip := write(t, dir, "skip.yakspec", "skipRenderDeps: true\npackages: [{source: \"app\"}]\n")
-
-	if _, err := run(t, "spec", "render", spec); err != nil {
-		t.Fatalf("render returned error: %v", err)
-	}
-	want := map[string]string{
-		"top/app.yaml":                   "app: true\n",
-		"app/manifests/web/service.yaml": "name: web-prod\n",
-		"app/web/databases/db.yaml":      "db: prod\n",
-		"app/base/base.yaml":             "base: true\n",
-		"app/local/l.yaml":               "local: true\n",
-	}
-	if got := readAll(t, filepath.Join(dir, "build")); !maps.Equal(got, want) {
-		t.Errorf("wrote %v, want %v", got, want)
-	}
-	if err := os.RemoveAll(filepath.Join(dir, "build")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := run(t, "spec", "render", skip); err != nil {
-		t.Fatalf("render returned error: %v", err)
-	}
-	want = map[string]string{"app/app.yaml": "app: true\n", "app/local/l.yaml": "local: true\n"}
-	if got := readAll(t, filepath.Join(dir, "build")); !maps.Equal(got, want) {
-		t.Errorf("with skipRenderDeps, wrote %v, want %v", got, want)
-	}
-}
-
-func TestRenderSpecPlacesByItsRulesThenThePackagesOwn(t *testing.T) {
-	dir := t.TempDir()
-	write(t, dir, "web/yak.pkg", `package:
-  name: web
-render:
-  rules:
-    "/": "manifests/"
-  includes: [README.md]
-`)
-	write(t, dir, "web/app.yak", "app: true\n")
-	write(t, dir, "web/README.md", "# web\n")
-	spec := write(t, dir, "release.yakspec", "packages:\n  - source: \"web\"\n    render: {rules: {\"README.md\": \"docs/\"}}\n")
-
-	if _, err := run(t, "spec", "render", spec); err != nil {
-		t.Fatalf("render returned error: %v", err)
-	}
-	want := map[string]string{"docs/README.md": "# web\n", "web/manifests/app.yaml": "app: true\n"}
 	if got := readAll(t, filepath.Join(dir, "build")); !maps.Equal(got, want) {
 		t.Errorf("wrote %v, want %v", got, want)
 	}
@@ -1338,41 +1007,21 @@ func TestRenderSpecKeepsThePackagesStrict(t *testing.T) {
 	}
 }
 
-func TestRenderSpecLetsTheLastPackageWin(t *testing.T) {
-	dir := t.TempDir()
-	write(t, dir, "base/yak.pkg", "package:\n  name: base\n")
-	write(t, dir, "base/service.yak", "from: \"base\"\n")
-	write(t, dir, "base/only.yak", "only: \"base\"\n")
-	write(t, dir, "overlay/yak.pkg", "package:\n  name: overlay\n")
-	write(t, dir, "overlay/service.yak", "from: \"overlay\"\n")
-	spec := write(t, dir, "release.yakspec", "render: {rules: {\"/\": \"out/\"}}\npackages: [{source: \"base\"}, {source: \"overlay\"}]\n")
-
-	if _, err := run(t, "spec", "render", spec); err != nil {
-		t.Fatalf("render returned error: %v", err)
-	}
-	got := readAll(t, filepath.Join(dir, "build", "out"))
-	if got["service.yaml"] != "from: overlay\n" || got["only.yaml"] != "only: base\n" {
-		t.Errorf("wrote %v, want overlay's service and base's only", got)
-	}
-}
-
 func TestRenderSpecRefuses(t *testing.T) {
 	for _, tc := range []struct {
 		name, spec, want string
 		args             []string
 	}{
 		{"a flag", "packages: [{source: \"web\"}]\n", "unknown shorthand flag: 'c'", []string{"-c", "ctx.yaml"}},
-		{"two templates of one package writing one file",
-			"packages:\n  - source: \"web\"\n    render: {rules: {\"app.yak\": \"x.yaml\", \"other.yak\": \"x.yaml\"}}\n", "would both write", nil},
-		{"a rule that covers nothing",
-			"packages:\n  - source: \"web\"\n    render: {rules: {\"deploy/\": \"k8s/\"}}\n", "deploy/ covers no template", nil},
+		{"two packages of one name", "packages: [{source: \"web\"}, {source: \"other\"}]\n", "would both write", nil},
 		{"a source that is no package", "packages: [{source: \"lib\"}]\n", "is not a package", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			write(t, dir, "web/yak.pkg", "package:\n  name: web\n")
 			write(t, dir, "web/app.yak", "a: 1\n")
-			write(t, dir, "web/other.yak", "b: 1\n")
+			write(t, dir, "other/yak.pkg", "package:\n  name: web\n")
+			write(t, dir, "other/app.yak", "b: 1\n")
 			write(t, dir, "lib/app.yak", "a: 1\n")
 			spec := write(t, dir, "release.yakspec", tc.spec)
 
@@ -1390,14 +1039,14 @@ func TestRenderSpecRefuses(t *testing.T) {
 func TestRenderSpecFetchesARemotePackage(t *testing.T) {
 	ref := gitPackage(t, project(t))
 	dir := t.TempDir()
-	spec := write(t, dir, "release.yakspec", "output: \"build\"\npackages:\n  - source: \""+ref+"\"\n    render: {rules: {\"deploy/\": \"svc/\"}}\n")
+	spec := write(t, dir, "release.yakspec", "output: \"build\"\npackages:\n  - source: \""+ref+"\"\n")
 
 	if _, err := run(t, "spec", "render", spec); err != nil {
 		t.Fatalf("render returned error: %v", err)
 	}
 	got := readAll(t, filepath.Join(dir, "build"))
-	if got["web/app.yaml"] != "name: web\n" || got["svc/svc.toml"] != "service = \"web\"\n" {
-		t.Errorf("wrote %v, want web/app.yaml and svc/svc.toml", got)
+	if got["web/app.yaml"] != "name: web\n" || got["web/deploy/svc.toml"] != "service = \"web\"\n" {
+		t.Errorf("wrote %v, want web/app.yaml and web/deploy/svc.toml", got)
 	}
 }
 

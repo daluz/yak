@@ -18,6 +18,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/daluz/yak/internal/semver"
 )
 
 const (
@@ -127,32 +129,8 @@ type Package struct {
 	// Dependencies maps a dotted module path onto the location it was
 	// written as.
 	Dependencies map[string]string
-	// Render maps the dependencies that render along with the package onto
-	// how they render.
-	Render map[string]*Render
-	// Rules send the package's own templates and included files where they
-	// go, relative to the package's output directory.
-	Rules []*Rule
-	// Includes are the files, and the directories ending in "/", that are
-	// copied to the output as they are, as slash paths relative to the
-	// package root.
-	Includes []string
-}
-
-// Render is how a dependency renders when the package that depends on it is
-// rendered.
-type Render struct {
-	// Rules send the dependency's templates where they go, relative to the
-	// output directory of the package whose yak.pkg writes them.
-	Rules []*Rule
-	// All renders what the dependency's own yak.pkg renders, as it renders
-	// it.
-	All bool
-	// Deps, when All is not set, maps the dependency's own dependencies that
-	// render along with it onto how they render.
-	Deps map[string]*Render
-	// Label names the yak.pkg and the key it is written at.
-	Label string
+	// Versions maps the remote dependencies onto their version specs.
+	Versions map[string]string
 }
 
 // Root is the directory of the package.
@@ -221,8 +199,7 @@ func ParsePackage(path string, src []byte) (*Package, error) {
 			Description string    `yaml:"description"`
 			Context     yaml.Node `yaml:"context"`
 		} `yaml:"package"`
-		Dependencies map[string]yaml.Node `yaml:"dependencies"`
-		Render       yaml.Node            `yaml:"render"`
+		Dependencies yaml.Node `yaml:"dependencies"`
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(src))
 	dec.KnownFields(true)
@@ -240,74 +217,77 @@ func ParsePackage(path string, src []byte) (*Package, error) {
 		return nil, err
 	}
 	pkg := &Package{Path: path, Name: doc.Package.Name, Version: doc.Package.Version, Context: context,
-		Dependencies: map[string]string{}, Render: map[string]*Render{}}
-	for key, n := range doc.Dependencies {
-		if err := modulePath(key); err != nil {
+		Dependencies: map[string]string{}, Versions: map[string]string{}}
+	deps := &doc.Dependencies
+	if deps.Kind != 0 && deps.Kind != yaml.SequenceNode {
+		return nil, fmt.Errorf("%s: dependencies must be a list of entries of name, source and version", path)
+	}
+	for i, n := range deps.Content {
+		if err := dependency(pkg, fmt.Sprintf("dependencies[%d]", i), n); err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
-		if strings.Split(key, ".")[0] == Std {
-			return nil, fmt.Errorf("%s: %q is reserved for the standard library and cannot be mapped", path, key)
-		}
-		target, render, err := dependency(path, key, &n)
-		if err != nil {
-			return nil, err
-		}
-		pkg.Dependencies[key] = target
-		if render != nil {
-			pkg.Render[key] = render
-		}
-	}
-	if err := ownRender(path, &doc.Render, pkg); err != nil {
-		return nil, err
 	}
 	return pkg, nil
 }
 
-// ownRender reads the top-level render of the yak.pkg at path into pkg: a
-// mapping of rules and includes.
-func ownRender(path string, n *yaml.Node, pkg *Package) error {
-	if n.Kind == 0 {
-		return nil
-	}
+// dependency reads the entry of dependencies written at label into pkg.
+func dependency(pkg *Package, label string, n *yaml.Node) error {
 	if n.Kind != yaml.MappingNode {
-		return fmt.Errorf("%s: render must be a mapping of rules and includes", path)
+		return fmt.Errorf("%s must be a mapping of name, source and version", label)
 	}
+	fields := map[string]string{}
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		k, v := n.Content[i].Value, n.Content[i+1]
-		var err error
-		switch k {
-		case "rules":
-			pkg.Rules, err = rules(path, "render.rules", v)
-		case "includes":
-			pkg.Includes, err = includes(path, v)
-		default:
-			err = fmt.Errorf("%s: render.%s is not a key of render; it takes rules and includes", path, k)
+		if k != "name" && k != "source" && k != "version" {
+			return fmt.Errorf("%s.%s is not a key of a dependency; it takes name, source and version", label, k)
 		}
-		if err != nil {
-			return err
+		if v.Kind != yaml.ScalarNode || v.Tag != "!!str" || v.Value == "" {
+			return fmt.Errorf("%s.%s must be a string", label, k)
 		}
+		fields[k] = v.Value
 	}
+	name, source, version := fields["name"], fields["source"], fields["version"]
+	switch {
+	case name == "":
+		return fmt.Errorf("%s has no name; give the import path it goes under", label)
+	case source == "":
+		return fmt.Errorf("%s has no source; name a path or a remote package", label)
+	}
+	if err := modulePath(name); err != nil {
+		return fmt.Errorf("%s.name: %w", label, err)
+	}
+	if strings.Split(name, ".")[0] == Std {
+		return fmt.Errorf("%s.name: %q is reserved for the standard library and cannot be mapped", label, name)
+	}
+	if _, ok := pkg.Dependencies[name]; ok {
+		return fmt.Errorf("%s.name: %q names two dependencies", label, name)
+	}
+	if !IsRemote(source) {
+		if version != "" {
+			return fmt.Errorf("%s: the local path %s has no version; leave version out", label, source)
+		}
+		pkg.Dependencies[name] = source
+		return nil
+	}
+	src, err := ParseSource(source)
+	if err != nil {
+		return fmt.Errorf("%s.source: %w", label, err)
+	}
+	if src.Ref != "" {
+		return fmt.Errorf("%s.source: %s names %q; leave it out of the source and give a version", label, source, src.Ref)
+	}
+	if version == "" {
+		return fmt.Errorf("%s has no version; give the versions of %s it accepts, such as \"^1.2.0\"", label, source)
+	}
+	if _, bad, ok := semver.ParseConstraint(version); !ok {
+		if bad == "" {
+			return fmt.Errorf("%s.version: %q has an empty range", label, version)
+		}
+		return fmt.Errorf("%s.version: cannot read %q in %q", label, bad, version)
+	}
+	pkg.Dependencies[name] = source
+	pkg.Versions[name] = version
 	return nil
-}
-
-// includes reads render.includes from the yak.pkg at path: a sequence of
-// files and directories ending in "/" beneath the package root.
-func includes(path string, n *yaml.Node) ([]string, error) {
-	if n.Kind != yaml.SequenceNode {
-		return nil, fmt.Errorf("%s: render.includes must be a sequence of files and directories", path)
-	}
-	var paths []string
-	for _, item := range n.Content {
-		if item.Kind != yaml.ScalarNode || item.Tag != "!!str" {
-			return nil, fmt.Errorf("%s: render.includes must name files and directories", path)
-		}
-		p := trimRoot(item.Value)
-		if !isLocalPath(strings.TrimSuffix(p, "/")) {
-			return nil, fmt.Errorf("%s: render.includes: %q is not a path beneath the package root", path, item.Value)
-		}
-		paths = append(paths, p)
-	}
-	return paths, nil
 }
 
 func modulePath(key string) error {
@@ -317,159 +297,6 @@ func modulePath(key string) error {
 		}
 	}
 	return nil
-}
-
-// dependency reads the dependency key of the yak.pkg at path: the location
-// it is written as, alone or as the source of a mapping that also says how
-// it renders.
-func dependency(path, key string, n *yaml.Node) (string, *Render, error) {
-	label := "dependencies." + key
-	if n.Kind == yaml.ScalarNode {
-		if n.Tag == "!!null" || n.Value == "" {
-			return "", nil, fmt.Errorf("%s: %q maps to nothing", path, key)
-		}
-		if n.Tag != "!!str" {
-			return "", nil, fmt.Errorf("%s: %s must name a path or a remote package", path, label)
-		}
-		return n.Value, nil, nil
-	}
-	if n.Kind != yaml.MappingNode {
-		return "", nil, fmt.Errorf("%s: %s must name a path or a remote package, or be a mapping of source and render", path, label)
-	}
-	var target string
-	var render *Render
-	for i := 0; i+1 < len(n.Content); i += 2 {
-		k, v := n.Content[i].Value, n.Content[i+1]
-		var err error
-		switch k {
-		case "source":
-			if v.Kind != yaml.ScalarNode || v.Tag != "!!str" {
-				return "", nil, fmt.Errorf("%s: %s.source must name a path or a remote package", path, label)
-			}
-			target = v.Value
-		case "render":
-			render, err = renderValue(path, label+".render", v)
-		default:
-			err = fmt.Errorf("%s: %s.%s is not a key of a dependency; it takes source and render", path, label, k)
-		}
-		if err != nil {
-			return "", nil, err
-		}
-	}
-	if target == "" {
-		return "", nil, fmt.Errorf("%s: %s has no source; name a path or a remote package", path, label)
-	}
-	switch {
-	case render == nil:
-	case strings.HasSuffix(target, ExtLibrary):
-		return "", nil, fmt.Errorf("%s: %s: %s is a library, which can be imported but not rendered", path, label, target)
-	case strings.HasSuffix(target, Ext) && (render.All || render.Deps != nil):
-		return "", nil, fmt.Errorf("%s: %s.render.transitive: %s is a module, which has no dependencies", path, label, target)
-	}
-	return target, render, nil
-}
-
-// renderValue reads how a dependency renders, written at label: true,
-// false, which answers nil, or a mapping of rules and transitive.
-func renderValue(path, label string, n *yaml.Node) (*Render, error) {
-	if n.Kind == yaml.ScalarNode && n.Tag == "!!bool" {
-		var on bool
-		if err := n.Decode(&on); err != nil || !on {
-			return nil, err
-		}
-		return &Render{Label: path + ": " + label}, nil
-	}
-	if n.Kind != yaml.MappingNode {
-		return nil, fmt.Errorf("%s: %s must be true, false or a mapping of rules and transitive", path, label)
-	}
-	r := &Render{Label: path + ": " + label}
-	for i := 0; i+1 < len(n.Content); i += 2 {
-		k, v := n.Content[i].Value, n.Content[i+1]
-		var err error
-		switch k {
-		case "rules":
-			r.Rules, err = rules(path, label+".rules", v)
-		case "transitive":
-			err = transitive(path, label+".transitive", v, r)
-		default:
-			err = fmt.Errorf("%s: %s.%s is not a key of render; it takes rules and transitive", path, label, k)
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return r, nil
-}
-
-// transitive reads which of a dependency's own dependencies render along
-// with it into r: true for what its yak.pkg renders, false for none, or a
-// sequence or a mapping of their names, a mapping saying how each renders.
-func transitive(path, label string, n *yaml.Node, r *Render) error {
-	name := func(n *yaml.Node) (string, error) {
-		if n.Kind != yaml.ScalarNode || n.Tag != "!!str" {
-			return "", fmt.Errorf("%s: %s must name dependencies", path, label)
-		}
-		if err := modulePath(n.Value); err != nil {
-			return "", fmt.Errorf("%s: %s: %w", path, label, err)
-		}
-		if _, ok := r.Deps[n.Value]; ok {
-			return "", fmt.Errorf("%s: %s names %s twice", path, label, n.Value)
-		}
-		return n.Value, nil
-	}
-	switch {
-	case n.Kind == yaml.ScalarNode && n.Tag == "!!bool":
-		return n.Decode(&r.All)
-	case n.Kind == yaml.SequenceNode:
-		r.Deps = map[string]*Render{}
-		for _, item := range n.Content {
-			dep, err := name(item)
-			if err != nil {
-				return err
-			}
-			r.Deps[dep] = &Render{Label: path + ": " + label + "." + dep}
-		}
-		return nil
-	case n.Kind == yaml.MappingNode:
-		r.Deps = map[string]*Render{}
-		for i := 0; i+1 < len(n.Content); i += 2 {
-			dep, err := name(n.Content[i])
-			if err != nil {
-				return err
-			}
-			if r.Deps[dep], err = renderValue(path, label+"."+dep, n.Content[i+1]); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	return fmt.Errorf("%s: %s must be true, false, a sequence of dependencies or a mapping of them onto how they render", path, label)
-}
-
-// rules reads the rules written at label.
-func rules(path, label string, n *yaml.Node) ([]*Rule, error) {
-	if n.Kind != yaml.MappingNode {
-		return nil, fmt.Errorf("%s: %s must be a mapping", path, label)
-	}
-	var rules []*Rule
-	for i := 0; i+1 < len(n.Content); i += 2 {
-		k, v := n.Content[i].Value, n.Content[i+1]
-		var r *Rule
-		var err error
-		switch {
-		case v.Kind == yaml.ScalarNode && v.Tag == "!!null":
-			r, err = NewRule(k, "", true)
-		case v.Kind == yaml.ScalarNode && v.Tag == "!!str":
-			r, err = NewRule(k, v.Value, false)
-		default:
-			err = errors.New("must be sent to a path or to null")
-		}
-		if err != nil {
-			return nil, fmt.Errorf("%s: %s: %s %w", path, label, k, err)
-		}
-		rules = append(rules, r)
-	}
-	return rules, nil
 }
 
 // contextFile reads package.context from the yak.pkg at path, which names a
@@ -560,7 +387,7 @@ func (p *Package) Locate(name string) (string, error) {
 		if !ok {
 			return "", fmt.Errorf("%s maps %q to %s, which is not vendored; run yak sync", p.Path, name, target)
 		}
-		if err := checkVendored(vendor, src, target); err != nil {
+		if err := checkVendored(vendor, src, p.Versions[name], target); err != nil {
 			return "", fmt.Errorf("%s maps %q to %s, but %w", p.Path, name, target, err)
 		}
 		target = filepath.Join(dir, filepath.FromSlash(src.Dir))

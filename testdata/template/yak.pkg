@@ -1,5 +1,7 @@
 package:
   name: template
 dependencies:
-  shared: third_party/shared
-  base: third_party/base.yak
+  - name: shared
+    source: third_party/shared
+  - name: base
+    source: third_party/base.yak

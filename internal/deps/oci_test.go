@@ -50,11 +50,11 @@ func TestBuildPushAndAddFromARegistry(t *testing.T) {
 	}
 
 	app := project(t, "package:\n  name: app\n")
-	ref := "oci://" + host + "/acme/lib:1.0.0"
-	if err := deps.Add(app, ref, "", false, deps.Options{PlainHTTP: true}); err != nil {
+	repo := "oci://" + host + "/acme/lib"
+	if err := deps.Add(app, repo, "", "", deps.Options{PlainHTTP: true}); err != nil {
 		t.Fatal(err)
 	}
-	if got := read(t, app.Path); !strings.Contains(got, "lib: "+ref) {
+	if got := read(t, app.Path); !strings.Contains(got, dep("lib", repo, "^1.0.0")) {
 		t.Errorf("yak.pkg does not depend on lib:\n%s", got)
 	}
 	vendored := filepath.Join(app.Root(), "vendor", "127.0.0.1", "acme", "lib")
@@ -63,14 +63,18 @@ func TestBuildPushAndAddFromARegistry(t *testing.T) {
 			t.Errorf("vendored %s: present = %v, want %v", name, err == nil, want)
 		}
 	}
-	if lock := read(t, filepath.Join(app.Root(), module.LockFile)); !strings.Contains(lock, "digest: sha256:") {
-		t.Errorf("yak.lock pins no digest:\n%s", lock)
+	if lock := read(t, filepath.Join(app.Root(), module.LockFile)); !strings.Contains(lock, "version: 1.0.0") || !strings.Contains(lock, "digest: sha256:") {
+		t.Errorf("yak.lock pins no version and digest:\n%s", lock)
 	}
 	if _, err := module.Resolve(filepath.Join(app.Root(), "app.yak"), []string{"lib", "labels"}); err != nil {
 		t.Error(err)
 	}
 
-	src, err := module.ParseSource(ref)
+	if _, err := deps.Fetch(module.Source{OCI: true, Repo: host + "/acme/lib"}, t.TempDir(), deps.Options{}); err == nil ||
+		!strings.Contains(err.Error(), "names no tag or digest") {
+		t.Errorf("Fetch without a tag: error = %v, want a tag asked for", err)
+	}
+	src, err := module.ParseSource(repo + ":1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +122,7 @@ func TestInit(t *testing.T) {
 	if err := deps.Init(dir, ""); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := read(t, filepath.Join(dir, module.PkgFile)), "package:\n  name: my_app\n  version: 0.1.0\ndependencies: {}\n"; got != want {
+	if got, want := read(t, filepath.Join(dir, module.PkgFile)), "package:\n  name: my_app\n  version: 0.1.0\ndependencies: []\n"; got != want {
 		t.Errorf("yak.pkg = %q, want %q", got, want)
 	}
 	if got, want := read(t, filepath.Join(dir, ".gitignore")), "/build\n/vendor/\n/.yak/\n"; got != want {

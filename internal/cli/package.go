@@ -121,31 +121,30 @@ func currentPackage() (*module.Package, error) {
 }
 
 func newAddCommand() *cobra.Command {
-	var name string
-	var render, plainHTTP bool
+	var name, version string
+	var plainHTTP bool
 	cmd := &cobra.Command{
 		Use:   "add SOURCE",
 		Short: "Add a dependency to the package",
 		Long: "Add a dependency to the package's yak.pkg.\n\n" +
 			"SOURCE is a local path, to a package or to a module, or a remote package\n" +
-			"written as git+https://HOST/REPOSITORY[//DIR][@REF], with git+ssh:// or\n" +
-			"git+file://, or as oci://REGISTRY/REPOSITORY:TAG. The dependency is named\n" +
-			"after the package, or after the module's file, unless --name gives it a\n" +
-			"name. The package is then synced, so a remote package is vendored and\n" +
-			"pinned in yak.lock at once.\n\n" +
-			"--render writes the dependency with render: true, so that rendering the\n" +
-			"package renders the dependency's templates too.",
+			"written as git+https://HOST/REPOSITORY[//DIR], with git+ssh:// or\n" +
+			"git+file://, or as oci://REGISTRY/REPOSITORY. A remote package takes the\n" +
+			"versions --version accepts, or else those compatible with its highest\n" +
+			"release tag. The dependency is named after the package, or after the\n" +
+			"module's file, unless --name gives it a name. The package is then synced,\n" +
+			"so a remote package is vendored and pinned in yak.lock at once.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			pkg, err := currentPackage()
 			if err != nil {
 				return err
 			}
-			return deps.Add(pkg, args[0], name, render, deps.Options{Log: cmd.ErrOrStderr(), PlainHTTP: plainHTTP})
+			return deps.Add(pkg, args[0], name, version, deps.Options{Log: cmd.ErrOrStderr(), PlainHTTP: plainHTTP})
 		},
 	}
 	cmd.Flags().StringVar(&name, "name", "", "import path to add the dependency under")
-	cmd.Flags().BoolVar(&render, "render", false, "render the dependency's templates along with the package")
+	cmd.Flags().StringVar(&version, "version", "", "versions of a remote package to accept, such as ^1.2.0")
 	plainHTTPFlag(cmd, &plainHTTP)
 	return cmd
 }
@@ -179,9 +178,10 @@ func newSyncCommand() *cobra.Command {
 		Long: "Vendor every remote package the package depends on, directly, through\n" +
 			"another, or through a local package beneath its root, into vendor/ beneath\n" +
 			"its root, at the commits or digests yak.lock pins, and rewrite yak.lock. A\n" +
-			"dependency yak.lock does not pin yet, or whose ref changed, is fetched at\n" +
-			"the commit its ref names now.\n\n" +
-			"--update resolves the refs of the dependencies it names again, or of\n" +
+			"repository yak.lock does not pin yet, or at a version some dependency no\n" +
+			"longer accepts, is fetched at its highest version tag that every\n" +
+			"dependency on it accepts.\n\n" +
+			"--update resolves the versions of the dependencies it names again, or of\n" +
 			"every one when it names none.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 && !update {
@@ -199,7 +199,7 @@ func newSyncCommand() *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().BoolVar(&update, "update", false, "resolve refs again instead of reading yak.lock")
+	cmd.Flags().BoolVar(&update, "update", false, "resolve versions again instead of reading yak.lock")
 	plainHTTPFlag(cmd, &plainHTTP)
 	return cmd
 }

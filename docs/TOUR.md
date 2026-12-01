@@ -1987,77 +1987,51 @@ directory one, with a `yak.pkg` like this:
 package:
   name: web
   version: 0.1.0
-dependencies: {}
+dependencies: []
 ```
 
 Inside a package an import path resolves from the package root rather than
 from the importing file, so every file in the package names a library the
-same way. The `dependencies` of a `yak.pkg` map import paths onto other
-packages; [SPEC.md](SPEC.md#packages) describes them. A package can come
-from a git repository or an OCI registry:
+same way. The `dependencies` of a `yak.pkg` list other packages, each with
+the `name` it is imported under and its `source`;
+[SPEC.md](SPEC.md#packages) describes them. A package can come from a git
+repository or an OCI registry:
 
 ```console
-$ yak add git+https://github.com/acme/lib.git@v1.2.0
-$ yak add oci://ghcr.io/acme/labels:2.0.0
+$ yak add git+https://github.com/acme/lib.git
+$ yak add oci://ghcr.io/acme/labels --version '~2.0'
 ```
 
-adds each under the name its own `yak.pkg` gives it, vendors it into
-`vendor/` and pins its commit or digest in `yak.lock`. After a fresh checkout,
-`yak sync` vendors the same ones again. `yak package build` and
+adds each under the name its own `yak.pkg` gives it, with the versions it
+accepts, `^` of the highest release unless `--version` says otherwise:
+
+**Package file: `yak.pkg`** <!-- example: package-add package yak.pkg -->
+
+```yaml
+dependencies:
+  - name: lib
+    source: git+https://github.com/acme/lib.git
+    version: ^1.4.0
+  - name: labels
+    source: oci://ghcr.io/acme/labels
+    version: ~2.0
+```
+
+A version is picked from the repository's tags, the highest that every
+package depending on it accepts, vendored into `vendor/`, and pinned in
+`yak.lock` with its commit or digest. After a fresh checkout, `yak sync`
+vendors the same ones again, and `yak sync --update` moves them to the
+highest versions accepted. `yak package build` and
 `yak package push oci://ghcr.io/acme/web` publish a package for others to
 add.
 
-`yak render` given the package directory renders every template in it, and
-leaves the libraries out:
+`yak render` given the package directory renders every template in it at
+its path, so `deploy/app.toml.yak` writes `build/deploy/app.toml`, and
+leaves the libraries out. Dependencies are only imported, never rendered:
 
 ```console
 $ yak render . --output-dir build
 ```
-
-A dependency is only imported, unless it is written with `render`. Then its
-templates are rendered along with the package's, beneath a directory named
-for it, or where its rules send them. `yak add --render` adds one so:
-
-**Package file: `yak.pkg`** <!-- example: render-dependency package yak.pkg -->
-
-```yaml
-package:
-  name: platform
-dependencies:
-  web:
-    source: ../web
-    render:
-      rules:
-        "/": "manifests/web/"
-        "tests/": null
-```
-
-With `../web` holding `service.yak` and `tests/smoke.yak`, rendering
-`platform` with `--output-dir build` writes `build/manifests/web/service.yaml`
-and leaves the tests out. `transitive` under `render` renders the
-dependency's own dependencies too, and `--skip-render-deps` renders the
-package's own templates alone.
-
-A package's own templates can be placed the same way, with a top-level
-`render`, which also names files to copy along with them as they are:
-
-**Package file: `yak.pkg`** <!-- example: render-package package yak.pkg -->
-
-```yaml
-package:
-  name: web
-render:
-  rules:
-    "/": "manifests/"
-  includes:
-    - crds/
-```
-
-Rendering `web` with `--output-dir build` writes `service.yak` to
-`build/manifests/service.yaml` and copies every file in `crds/` beneath
-`build/manifests/crds/`, untouched. A package that renders `web` as a
-dependency can still send its files elsewhere with rules of its own, which
-win over `web`'s.
 
 A package can shape the context its templates read, as a Helm chart carries
 its `values.yaml`. `package.context` names a template that is evaluated
@@ -2407,18 +2381,10 @@ context:
   region: "eu-west-1"
   replicas: 2
 
-render:
-  rules:
-    "tests/": null
-
 packages:
   - source: "web"
     context:
       replicas: 4
-    render:
-      rules:
-        "/": "manifests/"
-        "deploy/app.toml.yak": "config/web.toml"
   - source: "db"
 ```
 
@@ -2426,18 +2392,13 @@ A spec file is written in yak, so it can read the environment with `std.env`,
 but it belongs to no package and nothing imports it. The top-level `context`
 is what every package renders against, and a package's own `context` merges
 over it, so `web` reads `replicas: 4` and `db` reads `replicas: 2`. A
-`source` is a directory relative to the spec file, or a git or OCI reference
-like the ones `yak add` takes.
+`source` is a directory relative to the spec file, or a git or OCI package
+that names its [ref](SPEC.md#remote-packages), such as
+`oci://ghcr.io/acme/web:1.4.0`.
 
-`render.rules` say where the outputs go, beneath `output`, which defaults to
-`build`. A key names a template, a directory ending in `/`, or `/` for the
-whole package, and the longest key that covers a template decides. Its value
-is a file, whose extension chooses the format, a directory ending in `/`, or
-`null` to leave the templates out. A package's own rules apply to it alone,
-and without a rule its outputs go beneath a directory named for the package,
-where its `yak.pkg`'s own `render` lays them out.
-The dependencies a package [renders](#20-packages) go beneath that
-directory too.
+Each package's outputs go beneath a directory named for it in `output`,
+which defaults to `build`, laid out as [rendering the package](#20-packages)
+alone lays them out:
 
 ```console
 $ DEPLOY_ENV=prod yak spec render release.yakspec
@@ -2446,13 +2407,12 @@ $ DEPLOY_ENV=prod yak spec render release.yakspec
 writes:
 
 ```text
-build/manifests/service.yaml
-build/config/web.toml
+build/web/service.yaml
+build/web/deploy/app.toml
 build/db/db.yaml
 ```
 
-and leaves out `web/tests/`. `build/config/web.toml`, rendered from
-`deploy/app.toml.yak`, is TOML:
+`build/web/deploy/app.toml`, rendered from `deploy/app.toml.yak`, is TOML:
 
 ```toml
 region = "eu-west-1"

@@ -16,7 +16,8 @@ const example = `# The packages "yak spec render" renders, and how.
 spec: "yakspec/v1"
 
 # Every output goes beneath this directory, relative to this file; it
-# defaults to "build".
+# defaults to "build". Each package's outputs go beneath a directory named
+# for the package.
 output: "build"
 
 # The context every package is rendered against. A package's own context
@@ -24,25 +25,11 @@ output: "build"
 context:
   env: "dev"
 
-# Where the outputs go. A key covers a template, a directory ending in "/",
-# or "/" for the whole package; its value is a file, a directory ending in
-# "/", "/" for output itself, or null to leave them out. A leading "/" is
-# optional on both. The longest key that covers a template
-# decides, and a package's own rules replace the ones here with its keys.
-# Without a rule, a package's outputs go beneath a directory named for it.
-#
-# render:
-#   rules:
-#     "tests/": null
-
 packages:
   # A directory relative to this file, or a git+https:// or oci:// package.
   - source: "web"
     # context:
     #   replicas: 2
-    # render:
-    #   rules:
-    #     "/": "manifests/"
 `
 
 // Init writes an example spec file at path, which must end in Ext and not

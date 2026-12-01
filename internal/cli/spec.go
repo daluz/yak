@@ -18,8 +18,8 @@ func newSpecCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "spec",
 		Short: "Work with .yakspec files, that consolidate context and templates",
-		Long: "A .yakspec spec file names the packages to render, the context, the options\n" +
-			"they are rendered with, and where each of their outputs goes.",
+		Long: "A .yakspec spec file names the packages to render, the context and the\n" +
+			"options they are rendered with.",
 	}
 	cmd.AddCommand(newSpecInitCommand(), newSpecRenderCommand())
 	return cmd
@@ -30,15 +30,13 @@ func newSpecRenderCommand() *cobra.Command {
 		Use:   "render FILE.yakspec",
 		Short: "Render the packages a spec file names",
 		Long: "Render every package the spec file names, local or remote, against its\n" +
-			"context, and write each output where the spec file's rules send it. The\n" +
-			"spec file sets every option itself, so there are no flags.\n\n" +
+			"context, each beneath a directory named for the package in the spec\n" +
+			"file's output. The spec file sets every option itself, so there are no\n" +
+			"flags.\n\n" +
 			"The spec file is evaluated outside strict mode against an empty context;\n" +
-			"the packages render in strict mode unless it sets strict: false. When two\n" +
-			"packages would write the same file, the later one in packages wins, and\n" +
-			"nothing is written unless every template renders.\n\n" +
-			"A package also renders the dependencies its yak.pkg marks with render,\n" +
-			"beneath the directory named for it, unless the spec file sets\n" +
-			"skipRenderDeps: true.",
+			"the packages render in strict mode unless it sets strict: false. Two\n" +
+			"templates that would write the same file are an error, and nothing is\n" +
+			"written unless every template renders.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return renderSpec(args[0], cmd.ErrOrStderr())
@@ -65,7 +63,7 @@ func newSpecInitCommand() *cobra.Command {
 }
 
 // renderSpec renders the packages the spec file at path names, each
-// against its context and to where its rules send it.
+// against its context and beneath the directory named for it.
 func renderSpec(path string, log io.Writer) error {
 	spec, err := yakspec.Load(path)
 	if err != nil {
@@ -80,6 +78,7 @@ func renderSpec(path string, log io.Writer) error {
 		skipChecks: spec.SkipSchemaChecks, skipCtx: spec.SkipPackageContext}
 	fetch := deps.Options{Log: log, PlainHTTP: spec.PlainHTTP}
 	var all []rendered
+	writers := map[string]string{}
 	for i, p := range spec.Packages {
 		dir := p.Source
 		if module.IsRemote(dir) {
@@ -98,36 +97,15 @@ func renderSpec(path string, log io.Writer) error {
 		if err != nil {
 			return err
 		}
-		var deps []job
-		if len(pkg.Render) > 0 && !spec.SkipRenderDeps {
-			base := filepath.Join(spec.Output, pkg.Name)
-			var claimed []string
-			if deps, claimed, err = dependencyJobs(pkg, pkg.Render, base, base, nil); err != nil {
-				return err
-			}
-			templates = outside(templates, claimed)
-		}
-		files, err := packageFiles(pkg, dir, templates)
-		if err != nil {
-			return err
-		}
-		if len(files)+len(deps) == 0 {
+		if len(templates) == 0 {
 			return fmt.Errorf("no %s templates beneath %s", module.Ext, dir)
 		}
-		jobs, err := placeFiles(pkg, files, p.Rules(), spec.Output, filepath.Join(spec.Output, pkg.Name))
-		if err != nil {
-			return err
-		}
 		req.context = p.Context
-		out, err := req.renderJobs(append(jobs, deps...), map[string]string{})
+		out, err := req.renderTree(dir, templates, filepath.Join(spec.Output, pkg.Name), writers)
 		if err != nil {
 			return err
 		}
-		// Written in order, a later package's file replaces an earlier one's.
 		all = append(all, out...)
-	}
-	if err := spec.CheckRules(); err != nil {
-		return err
 	}
 	return writeAll(all)
 }

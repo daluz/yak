@@ -5,8 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/daluz/yak/internal/module"
 )
 
 func load(t *testing.T, src string) (*Spec, error) {
@@ -33,16 +31,9 @@ func TestLoadRefuses(t *testing.T) {
 		{"a context schema", "schema $$ = {}\npackages: [{source: \"web\"}]\n", "cannot declare a schema for it"},
 		{"the rules of version 1 at the top", "rules: {\"/\": \"out/\"}\npackages: [{source: \"web\"}]\n", "rules is not a key of a spec file"},
 		{"the rules of version 1 in a package", "packages: [{source: \"web\", rules: {}}]\n", "packages[0].rules is not a key of a package"},
-		{"an unknown render key", "render: {includes: []}\npackages: [{source: \"web\"}]\n", "render.includes is not a key of render; it takes rules"},
-		{"a render that is no mapping", "packages: [{source: \"web\", render: true}]\n", "packages[0].render must be a mapping"},
-		{"a library rule", "render: {rules: {\"lib/x.yakl\": \"x.yaml\"}}\npackages: [{source: \"web\"}]\n", "is a library"},
-		{"a rule climbing out", "render: {rules: {\"app.yak\": \"../app.yaml\"}}\npackages: [{source: \"web\"}]\n", "not a path beneath the output"},
-		{"a template sent to output itself", "render: {rules: {\"app.yak\": \".\"}}\npackages: [{source: \"web\"}]\n", "not a path beneath the output"},
-		{"the package written ./", "render: {rules: {\"./\": \"k8s/\"}}\npackages: [{source: \"web\"}]\n", `write "/" for the whole package`},
-		{"the output written ./", "render: {rules: {\"deploy/\": \"./\"}}\npackages: [{source: \"web\"}]\n", `write "/" for the root of the output`},
-		{"a rule climbing out of the package", "render: {rules: {\"../app.yak\": \"app.yaml\"}}\npackages: [{source: \"web\"}]\n", "not a path beneath the package root"},
-		{"a directory sent to a file", "render: {rules: {\"deploy/\": \"k8s\"}}\npackages: [{source: \"web\"}]\n", "must be sent to one"},
-		{"a rule sent to a number", "render: {rules: {\"app.yak\": 1}}\npackages: [{source: \"web\"}]\n", "must be sent to a path or to null"},
+		{"a top-level render", "render: {rules: {\"/\": \"out/\"}}\npackages: [{source: \"web\"}]\n", "render is not a key of a spec file"},
+		{"a package render", "packages: [{source: \"web\", render: {rules: {}}}]\n", "packages[0].render is not a key of a package; it takes source and context"},
+		{"skipRenderDeps", "skipRenderDeps: true\npackages: [{source: \"web\"}]\n", "skipRenderDeps is not a key of a spec file"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := load(t, tc.src)
@@ -83,69 +74,5 @@ func TestLoadImportsAFilePath(t *testing.T) {
 	}
 	if got, want := s.Packages[0].Source, filepath.Join(dir, "web"); got != want {
 		t.Errorf("source = %q, want %q", got, want)
-	}
-}
-
-func TestRules(t *testing.T) {
-	s, err := load(t, `render:
-  rules:
-    "/": "manifests/"
-    "tests/": null
-packages:
-  - source: "web"
-    render:
-      rules:
-        "/deploy/": "k8s/"
-        "deploy/app.toml.yak": "/config/web.toml"
-        "tests/keep.yak": "kept/"
-  - source: "db"
-    render:
-      rules:
-        "/": "databases/"
-  - source: "cache"
-    render:
-      rules:
-        "tests/": "tests/"
-  - source: "flat"
-    render:
-      rules:
-        "/": "/"
-`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	web, db, cache, flat := s.Packages[0], s.Packages[1], s.Packages[2], s.Packages[3]
-	for _, tc := range []struct {
-		p    *Package
-		rel  string
-		want module.Target
-	}{
-		{web, "service.yak", module.Target{Path: "manifests", Rest: "service.yak"}},
-		{web, "deploy/app.yak", module.Target{Path: "k8s", Rest: "app.yak"}},
-		{web, "deploy/app.toml.yak", module.Target{Path: "config/web.toml", File: true}},
-		{web, "tests/smoke.yak", module.Target{Drop: true}},
-		{web, "tests/keep.yak", module.Target{Path: "kept", Rest: "keep.yak"}},
-		{db, "db.yak", module.Target{Path: "databases", Rest: "db.yak"}},
-		{db, "tests/db.yak", module.Target{Drop: true}},
-		{cache, "tests/cache.yak", module.Target{Path: "tests", Rest: "cache.yak"}},
-		{flat, "deploy/flat.yak", module.Target{Path: "", Rest: "deploy/flat.yak"}},
-	} {
-		if got, _ := module.Place(tc.p.Rules(), tc.rel); got != tc.want {
-			t.Errorf("%s: Place(%s) = %+v, want %+v", tc.p.label, tc.rel, got, tc.want)
-		}
-	}
-	if err := s.CheckRules(); err != nil {
-		t.Errorf("CheckRules: %v", err)
-	}
-}
-
-func TestCheckRulesRefusesARuleThatCoversNothing(t *testing.T) {
-	s, err := load(t, "render: {rules: {\"docs/\": null}}\npackages:\n  - source: \"web\"\n    render: {rules: {\"app.yak\": \"a.yaml\"}}\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	module.Place(s.Packages[0].Rules(), "app.yak")
-	if err := s.CheckRules(); err == nil || !strings.Contains(err.Error(), "render.rules: docs/ covers no template or included file in any package") {
-		t.Errorf("error = %v, want docs/ reported", err)
 	}
 }

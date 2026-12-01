@@ -1,5 +1,9 @@
 package:
   name: errors
 dependencies:
-  remote: oci://example.com/remote:1.0
-  missing: git+https://example.com/acme/missing.git@v1
+  - name: remote
+    source: oci://example.com/remote
+    version: ^1.0.0
+  - name: missing
+    source: git+https://example.com/acme/missing.git
+    version: ^1.0.0

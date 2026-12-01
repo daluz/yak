@@ -38,7 +38,8 @@ func git(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// repo creates a git repository holding files and answers its directory.
+// repo creates a git repository holding files, tagged v1.0.0, and answers
+// its directory.
 func repo(t *testing.T, files map[string]string) string {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
@@ -47,6 +48,7 @@ func repo(t *testing.T, files map[string]string) string {
 	dir := t.TempDir()
 	git(t, dir, "init", "--quiet")
 	commit(t, dir, files)
+	git(t, dir, "tag", "v1.0.0")
 	return dir
 }
 
@@ -65,6 +67,16 @@ func source(dir, rest string) string {
 
 func key(dir string) string {
 	return strings.TrimPrefix(filepath.ToSlash(dir), "/")
+}
+
+// dep writes an entry of the dependencies of a yak.pkg, without a version
+// when version is "".
+func dep(name, source, version string) string {
+	s := "  - name: " + name + "\n    source: " + source + "\n"
+	if version != "" {
+		s += "    version: " + version + "\n"
+	}
+	return s
 }
 
 // project writes a package named app with the given yak.pkg and reads it.
@@ -95,9 +107,11 @@ func read(t *testing.T, path string) string {
 
 func TestSyncVendorsAndPins(t *testing.T) {
 	lib := repo(t, map[string]string{"yak.pkg": "package:\n  name: lib\n", "labels.yakl": "team:: \"a\"\n"})
-	git(t, lib, "tag", "v1")
-	v1 := git(t, lib, "rev-parse", "HEAD")
-	pkg := project(t, "package:\n  name: app\ndependencies:\n  lib: "+source(lib, "@v1")+"\n")
+	v11 := commit(t, lib, map[string]string{"labels.yakl": "team:: \"b\"\n"})
+	git(t, lib, "tag", "1.1.0")
+	commit(t, lib, map[string]string{"labels.yakl": "team:: \"c\"\n"})
+	git(t, lib, "tag", "v2.0.0")
+	pkg := project(t, "package:\n  name: app\ndependencies:\n"+dep("lib", source(lib, ""), "^1.0.0"))
 
 	if err := deps.Sync(pkg, deps.Options{}); err != nil {
 		t.Fatal(err)
@@ -110,7 +124,7 @@ func TestSyncVendorsAndPins(t *testing.T) {
 		t.Errorf("Resolve(lib.labels) = %s, want %s", got, want)
 	}
 	lock := read(t, filepath.Join(pkg.Root(), module.LockFile))
-	for _, want := range []string{key(lib) + ":", "ref: v1", "commit: " + v1, "hash: sha256:"} {
+	for _, want := range []string{key(lib) + ":", "version: 1.1.0", "commit: " + v11, "hash: sha256:"} {
 		if !strings.Contains(lock, want) {
 			t.Errorf("yak.lock does not hold %q:\n%s", want, lock)
 		}
@@ -126,7 +140,7 @@ func TestSyncVendorsAndPins(t *testing.T) {
 func TestSyncHonoursTheLock(t *testing.T) {
 	lib := repo(t, map[string]string{"yak.pkg": "package:\n  name: lib\n", "x.yak": "v: 1\n"})
 	first := git(t, lib, "rev-parse", "HEAD")
-	pkg := project(t, "package:\n  name: app\ndependencies:\n  lib: "+source(lib, "@main")+"\n")
+	pkg := project(t, "package:\n  name: app\ndependencies:\n"+dep("lib", source(lib, ""), "^1.0.0"))
 	vendored := filepath.Join(pkg.Root(), "vendor", filepath.FromSlash(key(lib)), "x.yak")
 	lockPath := filepath.Join(pkg.Root(), module.LockFile)
 
@@ -134,6 +148,7 @@ func TestSyncHonoursTheLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := commit(t, lib, map[string]string{"x.yak": "v: 2\n"})
+	git(t, lib, "tag", "v1.1.0")
 
 	// A vendored copy that was changed or removed comes back as pinned.
 	write(t, filepath.Dir(vendored), map[string]string{"x.yak": "tampered\n"})
@@ -151,16 +166,25 @@ func TestSyncHonoursTheLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := read(t, vendored); got != "v: 2\n" {
-		t.Errorf("after sync --update, x.yak = %q, want the branch's new commit", got)
+		t.Errorf("after sync --update, x.yak = %q, want the new version's", got)
 	}
 	if lock := read(t, lockPath); !strings.Contains(lock, second) {
 		t.Errorf("yak.lock does not pin %s:\n%s", second, lock)
+	}
+
+	// A version the yak.pkg no longer accepts is resolved again.
+	write(t, pkg.Root(), map[string]string{module.PkgFile: "package:\n  name: app\ndependencies:\n" + dep("lib", source(lib, ""), "~1.0.0")})
+	if err := deps.Sync(readPackage(t, pkg.Root()), deps.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, vendored); got != "v: 1\n" {
+		t.Errorf("after narrowing the version, x.yak = %q, want v1.0.0's", got)
 	}
 }
 
 func TestSyncRefusesALockThatDoesNotMatch(t *testing.T) {
 	lib := repo(t, map[string]string{"yak.pkg": "package:\n  name: lib\n"})
-	pkg := project(t, "package:\n  name: app\ndependencies:\n  lib: "+source(lib, "")+"\n")
+	pkg := project(t, "package:\n  name: app\ndependencies:\n"+dep("lib", source(lib, ""), "^1.0.0"))
 	if err := deps.Sync(pkg, deps.Options{}); err != nil {
 		t.Fatal(err)
 	}
@@ -179,10 +203,10 @@ func TestSyncRefusesALockThatDoesNotMatch(t *testing.T) {
 func TestSyncVendorsDependenciesOfDependencies(t *testing.T) {
 	util := repo(t, map[string]string{"yak.pkg": "package:\n  name: util\n", "y.yakl": "v:: 1\n"})
 	mono := repo(t, map[string]string{
-		"pkgs/lib/yak.pkg": "package:\n  name: lib\ndependencies:\n  util: " + source(util, "") + "\n",
+		"pkgs/lib/yak.pkg": "package:\n  name: lib\ndependencies:\n" + dep("util", source(util, ""), "^1.0.0"),
 		"pkgs/lib/x.yakl":  "import util.y\nv:: y.v\n",
 	})
-	pkg := project(t, "package:\n  name: app\ndependencies:\n  lib: "+source(mono, "//pkgs/lib")+"\n")
+	pkg := project(t, "package:\n  name: app\ndependencies:\n"+dep("lib", source(mono, "//pkgs/lib"), "^1.0.0"))
 
 	if err := deps.Sync(pkg, deps.Options{}); err != nil {
 		t.Fatal(err)
@@ -202,9 +226,9 @@ func TestSyncVendorsDependenciesOfDependencies(t *testing.T) {
 
 func TestSyncWalksLocalPackages(t *testing.T) {
 	util := repo(t, map[string]string{"yak.pkg": "package:\n  name: util\n", "y.yakl": "v:: 1\n"})
-	pkg := project(t, "package:\n  name: app\ndependencies:\n  shared: ./shared\n")
+	pkg := project(t, "package:\n  name: app\ndependencies:\n"+dep("shared", "./shared", ""))
 	write(t, pkg.Root(), map[string]string{
-		"shared/yak.pkg": "package:\n  name: shared\ndependencies:\n  util: " + source(util, "") + "\n",
+		"shared/yak.pkg": "package:\n  name: shared\ndependencies:\n" + dep("util", source(util, ""), "^1.0.0"),
 	})
 
 	if err := deps.Sync(pkg, deps.Options{}); err != nil {
@@ -221,7 +245,8 @@ func TestSyncWalksLocalPackages(t *testing.T) {
 
 func TestSyncRefusesTwoSourcesOfOneRepository(t *testing.T) {
 	lib := repo(t, map[string]string{"yak.pkg": "package:\n  name: lib\n"})
-	pkg := project(t, "package:\n  name: app\ndependencies:\n  a: "+source(lib, "")+"\n  b: "+source(lib, ".git")+"\n")
+	pkg := project(t, "package:\n  name: app\ndependencies:\n"+
+		dep("a", source(lib, ""), "^1.0.0")+dep("b", source(lib, ".git"), "^1.0.0"))
 
 	err := deps.Sync(pkg, deps.Options{})
 	if err == nil || !strings.Contains(err.Error(), "depend on one source of a repository") {
@@ -231,7 +256,7 @@ func TestSyncRefusesTwoSourcesOfOneRepository(t *testing.T) {
 
 func TestSyncRefusesAMissingDirectory(t *testing.T) {
 	lib := repo(t, map[string]string{"yak.pkg": "package:\n  name: lib\n"})
-	pkg := project(t, "package:\n  name: app\ndependencies:\n  lib: "+source(lib, "//nope")+"\n")
+	pkg := project(t, "package:\n  name: app\ndependencies:\n"+dep("lib", source(lib, "//nope"), "^1.0.0"))
 
 	err := deps.Sync(pkg, deps.Options{})
 	if err == nil || !strings.Contains(err.Error(), "holds no nope") {
@@ -239,41 +264,64 @@ func TestSyncRefusesAMissingDirectory(t *testing.T) {
 	}
 }
 
-func TestSyncRefusesTwoRefsOfOneRepository(t *testing.T) {
+// versions creates a git package named util tagged at each of tags.
+func versions(t *testing.T, tags ...string) string {
+	t.Helper()
 	util := repo(t, map[string]string{"yak.pkg": "package:\n  name: util\n"})
-	git(t, util, "tag", "v1")
-	commit(t, util, map[string]string{"more.yak": "a: 1\n"})
-	git(t, util, "tag", "v2")
-	lib := repo(t, map[string]string{"yak.pkg": "package:\n  name: lib\ndependencies:\n  util: " + source(util, "@v2") + "\n"})
-	pkg := project(t, "package:\n  name: app\ndependencies:\n  lib: "+source(lib, "")+"\n  util: "+source(util, "@v1")+"\n")
+	for _, tag := range tags {
+		commit(t, util, map[string]string{"version.yak": "v: " + tag + "\n"})
+		git(t, util, "tag", tag)
+	}
+	return util
+}
+
+func TestSyncPicksAVersionEveryDependentAccepts(t *testing.T) {
+	util := versions(t, "v1.1.0", "v1.2.0", "v2.0.0")
+	lib := repo(t, map[string]string{"yak.pkg": "package:\n  name: lib\ndependencies:\n" + dep("util", source(util, ""), "~1.1.0")})
+	pkg := project(t, "package:\n  name: app\ndependencies:\n"+
+		dep("lib", source(lib, ""), "^1.0.0")+dep("util", source(util, ""), "^1.0.0"))
+
+	if err := deps.Sync(pkg, deps.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, filepath.Join(pkg.Root(), "vendor", filepath.FromSlash(key(util)), "version.yak")); got != "v: v1.1.0\n" {
+		t.Errorf("vendored util holds %q, want v1.1.0, the highest both accept", got)
+	}
+}
+
+func TestSyncRefusesVersionsNoneMeets(t *testing.T) {
+	util := versions(t, "v2.0.0")
+	lib := repo(t, map[string]string{"yak.pkg": "package:\n  name: lib\ndependencies:\n" + dep("util", source(util, ""), "^2.0.0")})
+	pkg := project(t, "package:\n  name: app\ndependencies:\n"+
+		dep("lib", source(lib, ""), "^1.0.0")+dep("util", source(util, ""), "^1.0.0"))
 
 	err := deps.Sync(pkg, deps.Options{})
-	if err == nil || !strings.Contains(err.Error(), "depend on one ref of a repository") {
-		t.Errorf("error = %v, want the two refs refused", err)
+	if err == nil || !strings.Contains(err.Error(), "has no version that meets ^1.0.0 (by "+pkg.Path+") and ^2.0.0 (by ") {
+		t.Errorf("error = %v, want the specs that none meets", err)
 	}
 }
 
 func TestAddAndRemove(t *testing.T) {
-	lib := repo(t, map[string]string{"yak.pkg": "package:\n  name: lib\n"})
+	lib := versions(t, "v1.2.0", "v2.0.0-rc.1")
 	pkg := project(t, "# The app.\npackage:\n  name: app # its name\n")
 	write(t, pkg.Root(), map[string]string{
 		"../shared/yak.pkg": "package:\n  name: shared\n",
 		"../one.yakl":       "",
 	})
 
-	if err := deps.Add(pkg, source(lib, ""), "", false, deps.Options{}); err != nil {
+	if err := deps.Add(pkg, source(lib, ""), "lib", "", deps.Options{}); err != nil {
 		t.Fatal(err)
 	}
 	pkg = readPackage(t, pkg.Root())
-	if err := deps.Add(pkg, filepath.Join(pkg.Root(), "..", "shared"), "", false, deps.Options{}); err != nil {
+	if err := deps.Add(pkg, filepath.Join(pkg.Root(), "..", "shared"), "", "", deps.Options{}); err != nil {
 		t.Fatal(err)
 	}
 	pkg = readPackage(t, pkg.Root())
-	if err := deps.Add(pkg, filepath.Join(pkg.Root(), "..", "one.yakl"), "first", false, deps.Options{}); err != nil {
+	if err := deps.Add(pkg, filepath.Join(pkg.Root(), "..", "one.yakl"), "first", "", deps.Options{}); err != nil {
 		t.Fatal(err)
 	}
 	want := "# The app.\npackage:\n  name: app # its name\ndependencies:\n" +
-		"  lib: " + source(lib, "") + "\n  shared: ../shared\n  first: ../one.yakl\n"
+		dep("lib", source(lib, ""), "^1.2.0") + dep("shared", "../shared", "") + dep("first", "../one.yakl", "")
 	if got := read(t, pkg.Path); got != want {
 		t.Errorf("yak.pkg after add:\n%s\nwant:\n%s", got, want)
 	}
@@ -282,9 +330,15 @@ func TestAddAndRemove(t *testing.T) {
 	}
 
 	pkg = readPackage(t, pkg.Root())
-	if err := deps.Add(pkg, filepath.Join(pkg.Root(), "..", "shared"), "", false, deps.Options{}); err == nil ||
-		!strings.Contains(err.Error(), `already has a dependency "shared"`) {
-		t.Errorf("adding shared twice: error = %v, want a complaint", err)
+	for _, c := range []struct{ source, name, version, err string }{
+		{filepath.Join(pkg.Root(), "..", "shared"), "", "", `already has a dependency "shared"`},
+		{filepath.Join(pkg.Root(), "..", "shared"), "other", "^1.0.0", "has no version; leave --version out"},
+		{source(lib, "@v1.2.0"), "other", "", `names "v1.2.0"; leave it out of the source and give --version`},
+		{source(lib, ""), "other", "^3.0.0", "has no version that meets ^3.0.0"},
+	} {
+		if err := deps.Add(pkg, c.source, c.name, c.version, deps.Options{}); err == nil || !strings.Contains(err.Error(), c.err) {
+			t.Errorf("Add(%s, %q, %q): error = %v, want %q", c.source, c.name, c.version, err, c.err)
+		}
 	}
 
 	if err := deps.Remove(pkg, "lib", deps.Options{}); err != nil {
@@ -306,7 +360,7 @@ func TestAddLeavesYakPkgAloneOnFailure(t *testing.T) {
 	const pkgfile = "package:\n  name: app\n"
 	pkg := project(t, pkgfile)
 
-	err := deps.Add(pkg, source(plain, ""), "plain", false, deps.Options{})
+	err := deps.Add(pkg, source(plain, ""), "plain", "", deps.Options{})
 	if err == nil || !strings.Contains(err.Error(), "is not a package") {
 		t.Errorf("error = %v, want the repository refused", err)
 	}
@@ -320,7 +374,7 @@ func TestAddLeavesYakPkgAloneOnFailure(t *testing.T) {
 
 func TestFetchSyncsThePackage(t *testing.T) {
 	util := repo(t, map[string]string{"yak.pkg": "package:\n  name: util\n"})
-	app := repo(t, map[string]string{"web/yak.pkg": "package:\n  name: web\ndependencies:\n  util: " + source(util, "") + "\n"})
+	app := repo(t, map[string]string{"web/yak.pkg": "package:\n  name: web\ndependencies:\n" + dep("util", source(util, ""), "^1.0.0")})
 	src, err := module.ParseSource(source(app, "//web@main"))
 	if err != nil {
 		t.Fatal(err)

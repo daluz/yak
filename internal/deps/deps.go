@@ -4,11 +4,13 @@
 //
 // Vendoring is flat: the root package vendors every remote package it
 // reaches, its own dependencies' included, once, under the key of the
-// repository it comes from. A repository can be checked out at only one ref.
+// repository it comes from, at the highest version tag that meets every
+// version spec its dependents ask of it.
 package deps
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -20,14 +22,15 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/daluz/yak/internal/module"
+	"github.com/daluz/yak/internal/semver"
 )
 
 // Options configure Sync, and the sync that Add and Remove run.
 type Options struct {
-	// Update names dependencies of the root package whose refs are resolved
-	// again rather than read from yak.lock.
+	// Update names dependencies of the root package whose versions are
+	// resolved again rather than read from yak.lock.
 	Update []string
-	// UpdateAll resolves the ref of every dependency again.
+	// UpdateAll resolves the version of every dependency again.
 	UpdateAll bool
 	// Log receives a line for every repository fetched.
 	Log io.Writer
@@ -48,9 +51,13 @@ func Sync(pkg *module.Package, opts Options) error {
 
 // Add adds source, a path or a remote package, to the dependencies of pkg
 // under name, or else under the name the dependency's own yak.pkg gives it,
-// and syncs pkg. With render, the dependency renders along with pkg.
-func Add(pkg *module.Package, source, name string, render bool, opts Options) error {
+// and syncs pkg. A remote package takes the versions version accepts, or
+// else those compatible with its highest release.
+func Add(pkg *module.Package, source, name, version string, opts Options) error {
 	if !module.IsRemote(source) {
+		if version != "" {
+			return fmt.Errorf("the local path %s has no version; leave --version out", source)
+		}
 		abs, err := filepath.Abs(source)
 		if err != nil {
 			return err
@@ -69,7 +76,7 @@ func Add(pkg *module.Package, source, name string, render bool, opts Options) er
 		if err != nil {
 			return err
 		}
-		updated, content, err := addDependency(pkg, name, filepath.ToSlash(rel), render)
+		updated, content, err := addDependency(pkg, name, filepath.ToSlash(rel), "")
 		if err != nil {
 			return err
 		}
@@ -82,12 +89,22 @@ func Add(pkg *module.Package, source, name string, render bool, opts Options) er
 	if err != nil {
 		return err
 	}
+	if src.Ref != "" {
+		return fmt.Errorf("%s names %q; leave it out of the source and give --version", source, src.Ref)
+	}
 	s, err := newSyncer(pkg, opts)
 	if err != nil {
 		return err
 	}
 	defer s.close()
-	if err := s.vendor(src, pkg.Path); err != nil {
+	if version == "" {
+		if version, err = s.latest(src); err != nil {
+			return err
+		}
+	} else if _, bad, ok := semver.ParseConstraint(version); !ok {
+		return fmt.Errorf("--version: cannot read %q in %q", bad, version)
+	}
+	if err := s.vendor(src, version, pkg.Path); err != nil {
 		return err
 	}
 	dir := filepath.Join(s.vendorPath(src.Key), filepath.FromSlash(src.Dir))
@@ -95,7 +112,7 @@ func Add(pkg *module.Package, source, name string, render bool, opts Options) er
 	var updated *module.Package
 	var content []byte
 	if err == nil {
-		updated, content, err = addDependency(pkg, name, source, render)
+		updated, content, err = addDependency(pkg, name, source, version)
 	}
 	if err != nil {
 		if _, kept := s.locked[src.Key]; !kept {
@@ -116,12 +133,14 @@ func Remove(pkg *module.Package, name string, opts Options) error {
 		return fmt.Errorf("%s has no dependency %q", pkg.Path, name)
 	}
 	updated, content, err := editDependencies(pkg, func(deps *yaml.Node) {
-		for i := 0; i+1 < len(deps.Content); i += 2 {
-			if deps.Content[i].Value == name {
-				deps.Content = append(deps.Content[:i], deps.Content[i+2:]...)
-				return
+		deps.Content = slices.DeleteFunc(deps.Content, func(entry *yaml.Node) bool {
+			for i := 0; i+1 < len(entry.Content); i += 2 {
+				if entry.Content[i].Value == "name" {
+					return entry.Content[i+1].Value == name
+				}
 			}
-		}
+			return false
+		})
 	})
 	if err != nil {
 		return err
@@ -136,6 +155,9 @@ func Remove(pkg *module.Package, name string, opts Options) error {
 // answers the directory that holds it.
 func Fetch(src module.Source, dir string, opts Options) (string, error) {
 	clone := filepath.Join(dir, "repository")
+	if src.OCI && src.Ref == "" {
+		return "", fmt.Errorf("oci://%s names no tag or digest; write oci://REGISTRY/REPOSITORY:TAG", src.Repo)
+	}
 	if src.OCI {
 		if _, err := pull(src, src.Ref, opts.PlainHTTP, clone); err != nil {
 			return "", err
@@ -154,12 +176,16 @@ func Fetch(src module.Source, dir string, opts Options) (string, error) {
 type syncer struct {
 	root   string
 	locked map[string]module.LockEntry
-	// update holds the keys of the repositories whose refs are resolved
-	// again; all resolves every one again.
+	// update holds the keys of the repositories whose versions are resolved
+	// again; all resolves every one again. fresh holds those resolved
+	// during this sync.
 	update map[string]bool
 	all    bool
-	// done holds the repositories vendored so far, by key.
+	fresh  map[string]bool
+	// done holds the repositories vendored so far, by key, and wants the
+	// version specs asked of each.
 	done      map[string]module.LockEntry
+	wants     map[string][]want
 	log       io.Writer
 	tmp       string
 	plainHTTP bool
@@ -175,7 +201,9 @@ func newSyncer(pkg *module.Package, opts Options) (*syncer, error) {
 		locked:    locked,
 		update:    map[string]bool{},
 		all:       opts.UpdateAll,
+		fresh:     map[string]bool{},
 		done:      map[string]module.LockEntry{},
+		wants:     map[string][]want{},
 		log:       opts.Log,
 		plainHTTP: opts.PlainHTTP,
 	}
@@ -208,11 +236,39 @@ func (s *syncer) vendorPath(key string) string {
 	return filepath.Join(s.root, module.VendorDir, filepath.FromSlash(key))
 }
 
+// A want is a version spec that the yak.pkg at from asks of a repository.
+type want struct{ spec, from string }
+
+// errReselect stops a pass of sync that reached a spec the version it
+// vendored a repository at does not meet.
+var errReselect = errors.New("reselect")
+
 // sync vendors what pkg depends on, then what that depends on in turn,
-// prunes the vendor directory and writes yak.lock. A local package beneath
-// the root is walked as well, since its imports find the root's vendor
-// directory; one outside the root vendors its own.
+// prunes the vendor directory and writes yak.lock. When a dependency asks
+// for versions of a repository that the one already vendored is not among,
+// it walks again, with every spec met so far, from the start.
 func (s *syncer) sync(pkg *module.Package) error {
+	for {
+		err := s.walk(pkg)
+		if !errors.Is(err, errReselect) {
+			if err != nil {
+				return err
+			}
+			break
+		}
+		maps.Copy(s.locked, s.done)
+		s.done = map[string]module.LockEntry{}
+	}
+	if err := prune(filepath.Join(s.root, module.VendorDir), s.done); err != nil {
+		return err
+	}
+	return writeLock(filepath.Join(s.root, module.LockFile), s.done)
+}
+
+// walk vendors what pkg depends on, then what that depends on in turn. A
+// local package beneath the root is walked as well, since its imports find
+// the root's vendor directory; one outside the root vendors its own.
+func (s *syncer) walk(pkg *module.Package) error {
 	root, err := filepath.Abs(s.root)
 	if err != nil {
 		return err
@@ -251,10 +307,7 @@ func (s *syncer) sync(pkg *module.Package) error {
 			queue = append(queue, sub)
 		}
 	}
-	if err := prune(filepath.Join(s.root, module.VendorDir), s.done); err != nil {
-		return err
-	}
-	return writeLock(filepath.Join(s.root, module.LockFile), s.done)
+	return nil
 }
 
 // packageDir vendors the dependency name of p when it is remote, and answers
@@ -273,7 +326,7 @@ func (s *syncer) packageDir(p *module.Package, name, target string) (string, err
 	if err != nil {
 		return "", fmt.Errorf("%s: dependency %q: %w", p.Path, name, err)
 	}
-	if err := s.vendor(src, p.Path); err != nil {
+	if err := s.vendor(src, p.Versions[name], p.Path); err != nil {
 		return "", err
 	}
 	dir := filepath.Join(s.vendorPath(src.Key), filepath.FromSlash(src.Dir))
@@ -288,17 +341,20 @@ func (s *syncer) packageDir(p *module.Package, name, target string) (string, err
 }
 
 // vendor makes the vendor directory hold the repository src names, which the
-// yak.pkg at from depends on: at the commit yak.lock pins, unless its ref
-// changed or is being updated, and otherwise at the commit its ref names now.
-func (s *syncer) vendor(src module.Source, from string) error {
+// yak.pkg at from asks for at a version spec meets: at the commit or digest
+// yak.lock pins, while its version meets every spec asked of the repository
+// and is not being updated, and otherwise at the highest version that does.
+func (s *syncer) vendor(src module.Source, spec, from string) error {
+	if w := (want{spec, from}); !slices.Contains(s.wants[src.Key], w) {
+		s.wants[src.Key] = append(s.wants[src.Key], w)
+	}
 	if e, ok := s.done[src.Key]; ok {
 		if e.Source != src.Repo {
 			return fmt.Errorf("%s depends on %s, but %s is vendored from %s; depend on one source of a repository",
 				from, src.Repo, src.Key, e.Source)
 		}
-		if e.Ref != src.Ref {
-			return fmt.Errorf("%s depends on %s at %s, but it is vendored at %s; depend on one ref of a repository",
-				from, src.Key, refName(src.Ref), refName(e.Ref))
+		if !e.Allows(spec) {
+			return errReselect
 		}
 		return nil
 	}
@@ -309,26 +365,38 @@ func (s *syncer) vendor(src module.Source, from string) error {
 	}
 	dest := s.vendorPath(src.Key)
 	e, pinned := s.locked[src.Key]
-	pinned = pinned && e.Source == src.Repo && e.Ref == src.Ref && !s.all && !s.update[src.Key]
+	pinned = pinned && e.Source == src.Repo && s.meets(src.Key, e) &&
+		(s.fresh[src.Key] || !s.all && !s.update[src.Key])
 	if pinned {
 		if h, err := hashDir(dest); err == nil && h == e.Hash {
 			s.done[src.Key] = e
 			return nil
 		}
 	}
+	got := module.LockEntry{Source: src.Repo, Version: e.Version}
+	if !pinned {
+		var err error
+		if got.Version, err = s.resolve(src); err != nil {
+			return err
+		}
+		s.fresh[src.Key] = true
+	}
 	if err := os.RemoveAll(dest); err != nil {
 		return err
 	}
-	got := module.LockEntry{Source: src.Repo, Ref: src.Ref}
 	var err error
 	if src.OCI {
-		ref := src.Ref
+		ref := got.Version
 		if pinned {
 			ref = e.Digest
 		}
 		got.Digest, err = pull(src, ref, s.plainHTTP, dest)
 	} else {
-		got.Commit, err = s.clone(src, e.Commit, pinned, dest)
+		rev := got.Version
+		if pinned {
+			rev = e.Commit
+		}
+		got.Commit, err = s.clone(src, rev, dest)
 	}
 	if err != nil {
 		return err
@@ -341,18 +409,87 @@ func (s *syncer) vendor(src module.Source, from string) error {
 			src.Key, got.Commit, got.Digest, module.LockFile)
 	}
 	s.done[src.Key] = got
-	fmt.Fprintf(s.log, "vendored %s at %s (%s)\n", src.Key, refName(src.Ref), short(got.Commit+got.Digest))
+	fmt.Fprintf(s.log, "vendored %s at %s (%s)\n", src.Key, got.Version, short(got.Commit+got.Digest))
 	return nil
 }
 
-// clone checks src out at the commit pinned when it is, or else at its ref,
-// copies it to dest, and answers the commit.
-func (s *syncer) clone(src module.Source, commit string, pinned bool, dest string) (string, error) {
-	rev := src.Ref
-	if pinned {
-		rev = commit
+// meets reports whether the version e pins meets every spec asked of the
+// repository key.
+func (s *syncer) meets(key string, e module.LockEntry) bool {
+	for _, w := range s.wants[key] {
+		if !e.Allows(w.spec) {
+			return false
+		}
 	}
+	return true
+}
+
+// resolve answers the tag of the highest version of src that meets every
+// spec asked of it.
+func (s *syncer) resolve(src module.Source) (string, error) {
+	tags, err := s.tags(src)
+	if err != nil {
+		return "", err
+	}
+	best := ""
+	var top semver.Version
+	for _, tag := range tags {
+		v, ok := semver.Parse(tag)
+		if !ok || !s.meets(src.Key, module.LockEntry{Version: tag}) {
+			continue
+		}
+		if best == "" || semver.Compare(v, top) > 0 {
+			best, top = tag, v
+		}
+	}
+	if best == "" {
+		asked := make([]string, len(s.wants[src.Key]))
+		for i, w := range s.wants[src.Key] {
+			asked[i] = fmt.Sprintf("%s (by %s)", w.spec, w.from)
+		}
+		return "", fmt.Errorf("%s has no version that meets %s", src.Key, strings.Join(asked, " and "))
+	}
+	return best, nil
+}
+
+// latest answers the spec of the versions compatible with the highest
+// release of src.
+func (s *syncer) latest(src module.Source) (string, error) {
+	tags, err := s.tags(src)
+	if err != nil {
+		return "", err
+	}
+	var top *semver.Version
+	for _, tag := range tags {
+		if v, ok := semver.Parse(tag); ok && len(v.Pre) == 0 && (top == nil || semver.Compare(v, *top) > 0) {
+			top = &v
+		}
+	}
+	if top == nil {
+		return "", fmt.Errorf("%s has no release tag, such as v1.0.0; give the versions it accepts with --version", src.Key)
+	}
+	return fmt.Sprintf("^%d.%d.%d", top.Major, top.Minor, top.Patch), nil
+}
+
+// tags answers the tags of the repository src names, sorted.
+func (s *syncer) tags(src module.Source) ([]string, error) {
+	var tags []string
+	var err error
+	if src.OCI {
+		tags, err = ociTags(src, s.plainHTTP)
+	} else {
+		tags, err = gitTags(src)
+	}
+	slices.Sort(tags)
+	return tags, err
+}
+
+// clone checks src out at rev, copies it to dest, and answers the commit.
+func (s *syncer) clone(src module.Source, rev, dest string) (string, error) {
 	clone := filepath.Join(s.tmp, filepath.FromSlash(src.Key))
+	if err := os.RemoveAll(clone); err != nil {
+		return "", err
+	}
 	commit, err := checkout(src, rev, clone)
 	if err != nil {
 		return "", err
@@ -369,13 +506,6 @@ func short(id string) string {
 		id = digest
 	}
 	return id[:min(12, len(id))]
-}
-
-func refName(ref string) string {
-	if ref == "" {
-		return "the default branch"
-	}
-	return ref
 }
 
 // dependencyName checks that path, which source names, is a package or a
@@ -408,21 +538,26 @@ func dependencyName(path, source, name string) (string, error) {
 }
 
 // addDependency answers pkg, and the yak.pkg that describes it, with name
-// added to its dependencies, as rendering along with pkg when render is set.
-func addDependency(pkg *module.Package, name, target string, render bool) (*module.Package, []byte, error) {
+// added to its dependencies, at the versions version accepts unless it is
+// "".
+func addDependency(pkg *module.Package, name, source, version string) (*module.Package, []byte, error) {
 	if _, ok := pkg.Dependencies[name]; ok {
 		return nil, nil, fmt.Errorf("%s already has a dependency %q; remove it first, or add this one with --name", pkg.Path, name)
 	}
-	value := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: target}
-	if render {
-		value = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
-			{Kind: yaml.ScalarNode, Tag: "!!str", Value: "source"}, value,
-			{Kind: yaml.ScalarNode, Tag: "!!str", Value: "render"}, {Kind: yaml.ScalarNode, Tag: "!!bool", Value: "true"},
-		}}
+	entry := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	field := func(key, value string) {
+		entry.Content = append(entry.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key},
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value})
+	}
+	field("name", name)
+	field("source", source)
+	if version != "" {
+		field("version", version)
 	}
 	return editDependencies(pkg, func(deps *yaml.Node) {
 		deps.Style = 0
-		deps.Content = append(deps.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: name}, value)
+		deps.Content = append(deps.Content, entry)
 	})
 }
 
@@ -452,8 +587,8 @@ func editDependencies(pkg *module.Package, edit func(deps *yaml.Node)) (*module.
 		deps = &yaml.Node{}
 		top.Content = append(top.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "dependencies"}, deps)
 	}
-	if deps.Kind != yaml.MappingNode {
-		*deps = yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	if deps.Kind != yaml.SequenceNode {
+		*deps = yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
 	}
 	edit(deps)
 	var buf bytes.Buffer

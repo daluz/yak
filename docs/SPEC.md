@@ -41,7 +41,7 @@ made explicit, and a small expression language is added on top.
     - [Packages](#packages)
     - [Resolution](#resolution)
     - [Remote packages](#remote-packages)
-    - [Rendering dependencies](#rendering-dependencies)
+    - [Rendering a package](#rendering-a-package)
 - [Schemas](#schemas)
     - [Declaring a schema](#declaring-a-schema)
     - [Types](#types)
@@ -823,22 +823,19 @@ package:
   description: The web tier    # optional
   context: context.yak         # optional; the package context
 dependencies:
-  shared: ../shared            # a package: shared.x.y is ../shared/x/y.yak
-  base: third_party/base.yak   # a module: base is third_party/base.yak
-  acme: git+https://github.com/acme/lib.git@v1.2.0
-  db:                          # also rendered with the package
-    source: ../db
-    render: true
-render:                        # optional; how the package itself renders
-  rules: {"/": "manifests/"}
-  includes: [crds/]
+  - name: shared               # a package: shared.x.y is ../shared/x/y.yak
+    source: ../shared
+  - name: base                 # a module: base is third_party/base.yak
+    source: third_party/base.yak
+  - name: acme
+    source: git+https://github.com/acme/lib.git
+    version: ^1.2.0
 ```
 
-A dependency is its location, or a mapping of `source`, the location, and
-[`render`](#rendering-dependencies), which says whether and how it renders
-along with the package. The top-level [`render`](#rendering-a-package) says
-where the package's own templates go and which of its files are copied
-along with them.
+Each dependency has a `name`, the import path it goes under, and a `source`,
+its location: a local path, relative to `yak.pkg`, or a [remote
+package](#remote-packages). A remote package also has a `version`, the
+versions of it the package accepts; a local path has none.
 
 A file belongs to the package of the nearest `yak.pkg` in its directory or
 above. A file in no package is a module all the same.
@@ -884,31 +881,43 @@ directory holding `yak.pkg`. Outside any package it resolves from the
 importing file's directory. Either way a path cannot climb out of where it
 starts.
 
-A key of `dependencies` is a dotted path that covers every import beginning
-with it, segment by segment; when several keys do, the longest wins. A target
-ending in `.yak` or `.yakl` is a module and matches only its own key. Any other
-local target must be a package, a directory with a `yak.pkg` of its own, in
-which the rest of the import path is looked up; the modules of that package
-resolve their own imports from its root. Local targets are relative to their
-`yak.pkg`. A path no key covers resolves from the package root.
+The `name` of a dependency is a dotted path that covers every import
+beginning with it, segment by segment; when several names do, the longest
+wins, and no two dependencies have the same name. A source ending in `.yak`
+or `.yakl` is a module and matches only its own name. Any other local source
+must be a package, a directory with a `yak.pkg` of its own, in which the rest
+of the import path is looked up; the modules of that package resolve their
+own imports from its root. Local sources are relative to their `yak.pkg`. A
+path no name covers resolves from the package root.
 
 ### Remote packages
 
-A target written as a URL names a remote package. A git package is written
+A source written as a URL names a remote package. A git package is written
 
 ```text
-git+SCHEME://HOST/REPOSITORY[//DIR][@REF]
+git+SCHEME://HOST/REPOSITORY[//DIR]
 ```
 
-where `SCHEME` is `https`, `ssh` or `file`, `DIR` is the directory of the
-repository holding the package (its root when left out), and `REF` is a
-branch, tag or commit (the default branch when left out):
+where `SCHEME` is `https`, `ssh` or `file`, and `DIR` is the directory of the
+repository holding the package (its root when left out). Its versions are the
+repository's tags that are [versions](STDLIB.md#stdsemver), with or without a
+leading `v`, so the packages of one repository share them. The `version` of
+the dependency is a constraint, as `semver.satisfies` takes, that picks among
+them:
 
 ```yaml
 dependencies:
-  acme: git+https://github.com/acme/lib.git@v1.2.0
-  web: git+ssh://git@gitlab.com/acme/mono.git//packages/web@main
+  - name: acme
+    source: git+https://github.com/acme/lib.git
+    version: ^1.2.0            # 1.2.0 or later, before 2.0.0
+  - name: web
+    source: git+ssh://git@gitlab.com/acme/mono.git//packages/web
+    version: ~3.1              # 3.1.0 or later, before 3.2.0
 ```
+
+A prerelease tag is picked only by a constraint that names a prerelease of its
+release. A source does not name a branch, tag or commit; the version picks the
+tag.
 
 A template never fetches anything. `yak sync` (see [CLI.md](CLI.md#yak-sync))
 vendors every remote package into `vendor/` beneath the package root, keyed
@@ -916,7 +925,7 @@ by its repository's host and path, so `acme` above lands in
 `vendor/github.com/acme/lib/`, and an import it covers resolves there. One
 that has not been vendored is an error that says to run `yak sync`, and so
 is one that `vendor/` holds at another commit or digest than `yak.lock` pins,
-or that `yak.lock` pins at another ref than `yak.pkg` asks for: `vendor/`
+or that `yak.lock` pins at a version `yak.pkg` does not accept: `vendor/`
 keeps a `yak.lock` of its own, recording what `yak sync` put there, which
 every import is checked against. Files edited by hand inside `vendor/` are not
 noticed until the next `yak sync`, which puts them back.
@@ -925,19 +934,21 @@ Vendoring is flat. The root package vendors the remote packages its
 dependencies depend on too, each once, and a vendored package finds its own
 dependencies in that same `vendor/`. So does a local package beneath the
 root; one outside it, such as `../shared`, vendors its own with `yak sync`
-run inside it. A repository is checked out at one ref
-only, so two packages that want it at different refs are an error.
+run inside it. A repository is vendored at one version only, the highest that
+every dependency on it accepts, and it is an error when none does.
 
-`yak.lock`, beside `yak.pkg`, pins every vendored repository to a commit and
-a hash of its content, so a checkout of the package with its `yak.lock`
-vendors the same files every time:
+`yak.lock`, beside `yak.pkg`, pins every vendored repository to the version
+picked, the commit or digest it was fetched at, and a hash of its content, so
+a checkout of the package with its `yak.lock` vendors the same files every
+time. A pinned version stays until a dependency no longer accepts it, or
+`yak sync --update` resolves it again:
 
 ```yaml
 # Written by yak sync. Do not edit it by hand.
 packages:
   github.com/acme/lib:
     source: https://github.com/acme/lib.git
-    ref: v1.2.0
+    version: v1.4.0
     commit: 4b825dc642cb6eb9a060e54bf8d69288fbee4904
     hash: sha256:8f43…
 ```
@@ -948,116 +959,38 @@ packages:
 An OCI package is written
 
 ```text
-oci://REGISTRY/REPOSITORY:TAG
-oci://REGISTRY/REPOSITORY@sha256:DIGEST
+oci://REGISTRY/REPOSITORY
 ```
 
 and is vendored under the registry's host and the repository, as a git
-package is under the repository's host and path; `yak.lock` pins the digest
-of its manifest where it pins a git package's commit. It is an OCI artifact
+package is under the repository's host and path. Its versions are the
+repository's tags, as a git package's are, and `yak.lock` pins the digest of
+its manifest where it pins a git package's commit. It is an OCI artifact
 that `yak package build` writes: a manifest of artifact type
 `application/vnd.yak.package.v1` with one layer, of media type
 `application/vnd.yak.package.layer.v1.tar+gzip`, holding the package's files
 but for hidden ones and its `vendor/`. Its `yak.lock` travels with it, so a
 package that depends on it vendors the same dependencies it was built with.
 
+A remote package fetched on its own, to [render](CLI.md#rendering-a-remote-package)
+it or from a [spec file](CLI.md#yak-spec), has no version to pick a tag, so
+its source names what to fetch instead: a git package ends in `@REF`, a
+branch, tag or commit (the default branch when left out), and an OCI package
+in `:TAG` or `@sha256:DIGEST`:
+
+```text
+git+https://github.com/acme/deploy.git//web@v2
+oci://ghcr.io/acme/web:1.4.0
+```
+
 ### Rendering a package
 
-The top-level `render` of a `yak.pkg` takes two optional keys, which apply
-whenever the package renders as a
-[directory](CLI.md#rendering-a-directory): on its own, as a dependency, or
-from a [spec file](CLI.md#yak-spec-render).
-
-```yaml
-render:
-  rules:
-    "/": "manifests/"
-    "tests/": null
-    "README.md": "docs/README.md"
-  includes:
-    - crds/
-    - README.md
-```
-
-`includes` names files, and directories ending in `/`, beneath the package
-root, that are copied to the output as they are, with nothing evaluated. A
-directory includes every file beneath it but for hidden ones. An included
-file keeps its name, and a template that is included is copied rather than
-rendered. An include that does not exist, or a directory that holds no file,
-is an error.
-
-`rules` say where the package's templates and included files go, as the
-rules of a [dependency](#rendering-dependencies) do, relative to the
-package's output directory. A file no rule covers goes there at its path
-beneath the package root. A rule sending an included file to a file names
-it as written, rather than choosing a format. A rule that covers no template
-or included file is an error.
-
-When the package renders as a dependency, or from a spec file, the rules of
-what renders it decide first, and the package's own rules place what those
-leave uncovered, relative to the directory the package renders beneath. A
-dependency's rules can name its included files as they name its templates.
-
-### Rendering dependencies
-
-A dependency is only imported unless its `render` says otherwise. `render`
-is `false`, the default; `true`, which renders the dependency's templates
-along with the package's whenever the package is rendered as a
-[directory](CLI.md#rendering-dependencies); or a mapping that does so too,
-with two optional keys:
-
-```yaml
-dependencies:
-  web:
-    source: git+https://github.com/acme/web.git@v2
-    render:
-      rules:
-        "/": "manifests/web/"
-        "tests/": null
-      transitive:
-        db: true
-        cache:
-          rules: {"/": "manifests/cache/"}
-          transitive: [redis]
-```
-
-`rules` say where the dependency's templates go, as the rules of a
-[spec file](CLI.md#yak-spec-render) do: a key covers a template or an
-included file, a directory
-ending in `/` or `"/"` for the whole dependency, relative to its root, and
-its value is a file, a directory ending in `/`, `"/"` for the root of the
-output, or `null` to leave the templates out. A leading `/` changes nothing,
-so `"/tests/"` is `"tests/"`. A template no rule covers goes where the
-dependency's own [`render.rules`](#rendering-a-package) send it, beneath a
-directory named for the dependency's key, or without one at its path beneath
-that directory. A rule that covers no template is an error.
-
-`transitive` says which of the dependency's own dependencies render along
-with it:
-
-| Value | Renders |
-| --- | --- |
-| `false`, the default | None of them. |
-| `true` | What the dependency's own `yak.pkg` renders, as it renders it. |
-| `[db, cache]` | Those of its dependencies, each as `render: true` would. |
-| `{db: RENDER}` | Those of its dependencies, each as its `render` value says. |
-
-Without a rule, a dependency's dependencies go beneath its directory, so
-`db` above goes beneath `web/db/`. Rules resolve from the output directory of
-the package whose `yak.pkg` writes them: the root of the output for the
-package being rendered, and the directory of a dependency for the rules its
-own `yak.pkg` gives when `transitive` is `true`. So `cache` above goes
-beneath `manifests/cache/` and `redis` beneath `web/cache/redis/`.
-
-Every rendered package's templates are evaluated against the same context,
-through the [context file](#packages) of their own package. A dependency
-that is a module renders that one template and has no `transitive`; a
-library cannot render. A dependency the package's own directory holds
-renders as a dependency only. A package that renders itself through its
-dependencies, and two templates that would write the same file, are errors.
-Only the package being rendered decides what renders: a dependency's
-`render` values apply only when it is the package being rendered, or when
-`transitive: true` asks for them.
+A package renders as a [directory](CLI.md#rendering-a-directory): every
+template beneath its root writes one output, at its path beneath the root of
+the output and named for its format, so `deploy/app.toml.yak` writes
+`deploy/app.toml`. Libraries, hidden files and directories, the package's
+context file and its `vendor/` are left out, and nothing else is copied.
+Its dependencies are only imported; they never render with it.
 
 ## Schemas
 

@@ -35,7 +35,7 @@ func Init(dir, name string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	src := fmt.Sprintf("package:\n  name: %s\n  version: 0.1.0\ndependencies: {}\n", name)
+	src := fmt.Sprintf("package:\n  name: %s\n  version: 0.1.0\ndependencies: []\n", name)
 	if err := os.WriteFile(pkgfile, []byte(src), 0o644); err != nil {
 		return err
 	}

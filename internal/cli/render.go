@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -33,7 +32,6 @@ func newRenderCommand() *cobra.Command {
 		strict     bool
 		skipChecks bool
 		skipCtx    bool
-		skipDeps   bool
 		plainHTTP  bool
 	)
 
@@ -61,9 +59,6 @@ func newRenderCommand() *cobra.Command {
 			"--automatic-output: the files go beside their templates, or into the same\n" +
 			"tree beneath --output-dir. Hidden files and directories are skipped, and\n" +
 			"nothing is written unless every template renders.\n\n" +
-			"A directory or a remote package that is a package also renders the\n" +
-			"dependencies its yak.pkg marks with render, beneath --output-dir, unless\n" +
-			"--skip-render-deps is given.\n\n" +
 			"A document that evaluates to null, such as one holding nothing but\n" +
 			"bindings, is left out unless --keep-null-documents is given.\n\n" +
 			"Rendering is strict unless --strict=false is given: the same template and\n" +
@@ -79,7 +74,7 @@ func newRenderCommand() *cobra.Command {
 				return fmt.Errorf("%s is a spec file; render it with yak spec render", args[0])
 			}
 			req := renderRequest{contexts: contexts, format: format, keepNull: keepNull, nonStrict: !strict,
-				skipChecks: skipChecks, skipCtx: skipCtx, skipDeps: skipDeps}
+				skipChecks: skipChecks, skipCtx: skipCtx}
 			if module.IsRemote(args[0]) {
 				fetch := deps.Options{Log: cmd.ErrOrStderr(), PlainHTTP: plainHTTP}
 				return renderRemote(args[0], req, output, automatic, outputDir, fetch)
@@ -111,8 +106,6 @@ func newRenderCommand() *cobra.Command {
 		"YAML or JSON file to merge into $context (repeatable; later files win)")
 	cmd.Flags().BoolVar(&skipCtx, "skip-package-context", false,
 		"read the context files as they are, without the context file of the template's package")
-	cmd.Flags().BoolVar(&skipDeps, "skip-render-deps", false,
-		"render only the package's own templates, not the dependencies its yak.pkg renders")
 	cmd.Flags().StringVarP(&output, "output", "o", "",
 		"write the rendered output to this file instead of standard output, which - names")
 	cmd.Flags().BoolVarP(&automatic, "automatic-output", "O", false,
@@ -215,7 +208,6 @@ type renderRequest struct {
 	nonStrict  bool
 	skipChecks bool
 	skipCtx    bool
-	skipDeps   bool
 }
 
 func (r renderRequest) options(template, output string) (render.Options, error) {
@@ -242,9 +234,8 @@ func (r renderRequest) render(template string, opts render.Options) ([]byte, err
 }
 
 // renderDir renders every template beneath dir, writing each beside its
-// template, or at the same place beneath outputDir when it is given, and
-// when dir is a package the dependencies it renders. Nothing is written
-// until every template has rendered.
+// template, or at the same place beneath outputDir when it is given.
+// Nothing is written until every template has rendered.
 func renderDir(dir string, req renderRequest, output string, automatic bool, outputDir string) error {
 	if output != "" {
 		return fmt.Errorf("--output names one file, but the directory %s writes one per template; use --output-dir or --automatic-output", dir)
@@ -256,296 +247,46 @@ func renderDir(dir string, req renderRequest, output string, automatic bool, out
 	if err != nil {
 		return err
 	}
+	if len(templates) == 0 {
+		return fmt.Errorf("no %s templates beneath %s", module.Ext, dir)
+	}
 	base := dir
 	if outputDir != "" {
 		base = outputDir
 	}
-	pkg, err := module.ReadPackage(dir)
-	if err != nil {
-		return err
-	}
-	var deps []job
-	if pkg != nil && len(pkg.Render) > 0 && !req.skipDeps {
-		if outputDir == "" {
-			return fmt.Errorf("the package %s renders its dependencies, which need --output-dir; or give --skip-render-deps", dir)
-		}
-		var claimed []string
-		if deps, claimed, err = dependencyJobs(pkg, pkg.Render, base, base, nil); err != nil {
-			return err
-		}
-		templates = outside(templates, claimed)
-	}
-	if pkg != nil && (len(pkg.Rules) > 0 || len(pkg.Includes) > 0) && outputDir == "" {
-		return fmt.Errorf("the package %s has render rules or includes, which need --output-dir", dir)
-	}
-	files, err := packageFiles(pkg, dir, templates)
-	if err != nil {
-		return err
-	}
-	if len(files)+len(deps) == 0 {
-		return fmt.Errorf("no %s templates beneath %s", module.Ext, dir)
-	}
-	jobs, err := placeFiles(pkg, files, nil, "", base)
-	if err != nil {
-		return err
-	}
-	all, err := req.renderJobs(append(jobs, deps...), map[string]string{})
+	all, err := req.renderTree(dir, templates, base, map[string]string{})
 	if err != nil {
 		return err
 	}
 	return writeAll(all)
 }
 
-// job is a template to render, or with copy a file to copy as it is, and
-// where its output goes: to output, a file whose extension chooses the
-// format, or else beneath dir, named after the template's path rest as a
-// directory names it, or at rest itself for a copy.
-type job struct {
-	template  string
-	output    string
-	dir, rest string
-	copy      bool
-}
-
-// renderJobs renders every job into memory. writers holds the files written
-// so far, by the template that writes each, and two templates writing one
-// file are refused.
-func (r renderRequest) renderJobs(jobs []job, writers map[string]string) ([]rendered, error) {
+// renderTree renders the templates beneath dir into memory, each at its
+// path beneath base. writers holds the files written so far, by the
+// template that writes each, and two templates writing one file are refused.
+func (r renderRequest) renderTree(dir string, templates []string, base string, writers map[string]string) ([]rendered, error) {
 	var all []rendered
-	for _, j := range jobs {
-		var opts render.Options
-		dest := j.output
-		if !j.copy {
-			var err error
-			if opts, err = r.options(j.template, j.output); err != nil {
-				return nil, err
-			}
-			if dest == "" {
-				dest = filepath.Join(j.dir, outputName(templateStem(filepath.FromSlash(j.rest)), opts.Format))
-			}
-		} else if dest == "" {
-			dest = filepath.Join(j.dir, filepath.FromSlash(j.rest))
+	for _, template := range templates {
+		opts, err := r.options(template, "")
+		if err != nil {
+			return nil, err
 		}
+		rel, err := filepath.Rel(dir, template)
+		if err != nil {
+			return nil, err
+		}
+		dest := filepath.Join(base, outputName(templateStem(rel), opts.Format))
 		if other, ok := writers[dest]; ok {
-			return nil, fmt.Errorf("%s and %s would both write %s", other, j.template, dest)
+			return nil, fmt.Errorf("%s and %s would both write %s", other, template, dest)
 		}
-		writers[dest] = j.template
-		var out []byte
-		var err error
-		if j.copy {
-			out, err = os.ReadFile(j.template)
-		} else {
-			out, err = r.render(j.template, opts)
-		}
+		writers[dest] = template
+		out, err := r.render(template, opts)
 		if err != nil {
 			return nil, err
 		}
 		all = append(all, rendered{dest, out})
 	}
 	return all, nil
-}
-
-// file is a template of a package, or with copy a file its yak.pkg
-// includes, and rel its slash path beneath the package root.
-type file struct {
-	path, rel string
-	copy      bool
-}
-
-// packageFiles answers the templates beneath root, the root of pkg, and the
-// files pkg includes, which are copied rather than rendered even when they
-// are templates. pkg is nil for a directory that is no package or a
-// dependency that is a module.
-func packageFiles(pkg *module.Package, root string, templates []string) ([]file, error) {
-	included := map[string]bool{}
-	var files []file
-	if pkg != nil {
-		for _, inc := range pkg.Includes {
-			path := filepath.Join(root, filepath.FromSlash(inc))
-			info, err := os.Stat(path)
-			switch {
-			case err != nil:
-				return nil, fmt.Errorf("%s: render.includes: %s does not exist", pkg.Path, inc)
-			case info.IsDir() && !strings.HasSuffix(inc, "/"):
-				return nil, fmt.Errorf("%s: render.includes: %s is a directory; write it with a trailing /", pkg.Path, inc)
-			case !info.IsDir() && strings.HasSuffix(inc, "/"):
-				return nil, fmt.Errorf("%s: render.includes: %s is not a directory", pkg.Path, inc)
-			}
-			paths := []string{path}
-			if info.IsDir() {
-				if paths, err = sourcesIn(path); err != nil {
-					return nil, err
-				}
-				if len(paths) == 0 {
-					return nil, fmt.Errorf("%s: render.includes: %s holds no file", pkg.Path, inc)
-				}
-			}
-			for _, p := range paths {
-				rel, err := filepath.Rel(root, p)
-				if err != nil {
-					return nil, err
-				}
-				if rel = filepath.ToSlash(rel); !included[rel] {
-					included[rel] = true
-					files = append(files, file{path: p, rel: rel, copy: true})
-				}
-			}
-		}
-	}
-	for _, t := range templates {
-		rel, err := filepath.Rel(root, t)
-		if err != nil {
-			return nil, err
-		}
-		if rel = filepath.ToSlash(rel); !included[rel] {
-			files = append(files, file{path: t, rel: rel})
-		}
-	}
-	return files, nil
-}
-
-// placeFiles answers the jobs of the files of pkg. The consumer's rules,
-// relative to consumerDir, decide where each goes, and then the package's
-// own, relative to ownDir; without either it goes beneath ownDir at its
-// path. pkg is nil when the files belong to no package.
-func placeFiles(pkg *module.Package, files []file, consumer []*module.Rule, consumerDir, ownDir string) ([]job, error) {
-	var own []*module.Rule
-	if pkg != nil {
-		own = pkg.Rules
-	}
-	var jobs []job
-	for _, f := range files {
-		t, ok := module.Place(own, f.rel)
-		dir := ownDir
-		if ct, cok := module.Place(consumer, f.rel); cok {
-			t, ok, dir = ct, cok, consumerDir
-		}
-		j := job{template: f.path, copy: f.copy}
-		switch {
-		case !ok:
-			j.dir, j.rest = ownDir, f.rel
-		case t.Drop:
-			continue
-		case t.File:
-			j.output = filepath.Join(dir, filepath.FromSlash(t.Path))
-		default:
-			j.dir, j.rest = filepath.Join(dir, filepath.FromSlash(t.Path)), t.Rest
-		}
-		jobs = append(jobs, j)
-	}
-	for _, rule := range own {
-		if !rule.Used() {
-			return nil, fmt.Errorf("%s: render.rules: %s covers no template or included file of the package", pkg.Path, rule.Key)
-		}
-	}
-	return jobs, nil
-}
-
-// dependencyJobs answers the jobs of the dependencies of pkg that entries
-// render, and of the ones they render in turn, and the packages and modules
-// they render from, which the package that depends on them leaves out of its
-// own templates. A dependency goes beneath base joined to its name unless its
-// rules send it elsewhere, relative to rulesDir, the output directory of the
-// package whose yak.pkg writes them. stack holds the packages rendering it,
-// so that one that would render itself is refused.
-func dependencyJobs(pkg *module.Package, entries map[string]*module.Render, rulesDir, base string, stack []string) ([]job, []string, error) {
-	root, err := filepath.Abs(pkg.Root())
-	if err != nil {
-		return nil, nil, err
-	}
-	if i := slices.Index(stack, root); i >= 0 {
-		return nil, nil, fmt.Errorf("%s renders itself through its dependencies: %s", pkg.Path,
-			strings.Join(append(stack[i:], root), " renders "))
-	}
-	stack = append(stack, root)
-	var jobs []job
-	var claimed []string
-	for _, name := range slices.Sorted(maps.Keys(entries)) {
-		r := entries[name]
-		if r == nil {
-			continue
-		}
-		loc, err := pkg.Locate(name)
-		if err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", r.Label, err)
-		}
-		dir := filepath.Join(base, name)
-		var templates []string
-		var sub []job
-		var dep *module.Package
-		from := filepath.Dir(loc)
-		switch {
-		case strings.HasSuffix(loc, module.ExtLibrary):
-			return nil, nil, fmt.Errorf("%s: %s is a library, which can be imported but not rendered", r.Label, loc)
-		case strings.HasSuffix(loc, module.Ext):
-			if r.All || r.Deps != nil {
-				return nil, nil, fmt.Errorf("%s.transitive: %s is a module, which has no dependencies", r.Label, loc)
-			}
-			templates = []string{loc}
-		default:
-			dep, err = module.ReadPackage(loc)
-			if err == nil {
-				templates, err = templatesIn(loc)
-			}
-			if err != nil {
-				return nil, nil, err
-			}
-			children, subRules := r.Deps, rulesDir
-			if r.All {
-				children, subRules = dep.Render, dir
-			}
-			var subClaimed []string
-			if sub, subClaimed, err = dependencyJobs(dep, children, subRules, dir, stack); err != nil {
-				return nil, nil, err
-			}
-			templates = outside(templates, subClaimed)
-			claimed = append(claimed, subClaimed...)
-			from = loc
-		}
-		claimed = append(claimed, loc)
-		files, err := packageFiles(dep, from, templates)
-		if err != nil {
-			return nil, nil, err
-		}
-		if len(files)+len(sub) == 0 {
-			return nil, nil, fmt.Errorf("%s: %s renders no %s template", r.Label, loc, module.Ext)
-		}
-		own, err := placeFiles(dep, files, r.Rules, rulesDir, dir)
-		if err != nil {
-			return nil, nil, err
-		}
-		for _, rule := range r.Rules {
-			if !rule.Used() {
-				return nil, nil, fmt.Errorf("%s.rules: %s covers no template or included file of %s", r.Label, rule.Key, loc)
-			}
-		}
-		jobs = append(append(jobs, own...), sub...)
-	}
-	return jobs, claimed, nil
-}
-
-// outside answers the templates that lie in none of claimed, the packages
-// and modules that render as dependencies.
-func outside(templates, claimed []string) []string {
-	var kept []string
-	for _, t := range templates {
-		abs, err := filepath.Abs(t)
-		if err != nil {
-			kept = append(kept, t)
-			continue
-		}
-		if !slices.ContainsFunc(claimed, func(c string) bool {
-			c, err := filepath.Abs(c)
-			if err != nil {
-				return false
-			}
-			rel, err := filepath.Rel(c, abs)
-			return err == nil && (rel == "." || filepath.IsLocal(rel))
-		}) {
-			kept = append(kept, t)
-		}
-	}
-	return kept
 }
 
 // rendered is the output of one template and the file it goes to.
@@ -623,9 +364,8 @@ func withoutContextFiles(templates []string) ([]string, error) {
 	return kept, nil
 }
 
-// sourcesIn lists the files beneath dir that end in one of exts, or every
-// file without exts, leaving out whatever is hidden and the vendor directory
-// of a package.
+// sourcesIn lists the files beneath dir that end in one of exts, leaving out
+// whatever is hidden and the vendor directory of a package.
 func sourcesIn(dir string, exts ...string) ([]string, error) {
 	var files []string
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
@@ -643,7 +383,7 @@ func sourcesIn(dir string, exts ...string) ([]string, error) {
 				return filepath.SkipDir
 			}
 		}
-		if !d.IsDir() && (len(exts) == 0 || slices.ContainsFunc(exts, func(ext string) bool { return strings.HasSuffix(path, ext) })) {
+		if !d.IsDir() && slices.ContainsFunc(exts, func(ext string) bool { return strings.HasSuffix(path, ext) }) {
 			files = append(files, path)
 		}
 		return nil

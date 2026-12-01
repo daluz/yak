@@ -223,6 +223,23 @@ func credentialStore() (credentials.Store, error) {
 	return credentials.NewStoreWithFallbacks(stores[0], stores[1:]...), nil
 }
 
+// ociTags answers the tags of the repository of src.
+func ociTags(src module.Source, plainHTTP bool) ([]string, error) {
+	repo, err := repository(src, plainHTTP)
+	if err != nil {
+		return nil, err
+	}
+	var tags []string
+	err = repo.Tags(context.Background(), "", func(page []string) error {
+		tags = append(tags, page...)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("listing the tags of %s: %w", src.Repo, err)
+	}
+	return tags, nil
+}
+
 // pull writes the files of the package that src names at ref, a tag or a
 // digest, to dest, and answers the digest of its manifest.
 func pull(src module.Source, ref string, plainHTTP bool, dest string) (string, error) {

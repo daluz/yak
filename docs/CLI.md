@@ -37,7 +37,7 @@ $ yak render FILE.yak|DIR|REMOTE [-c context.yaml|context.json]... [-f FORMAT]
                                    [-o FILE | -O] [--output-dir DIR]
                                    [--keep-null-documents] [--strict=false]
                                    [--skip-schema-checks] [--skip-package-context]
-                                   [--skip-render-deps] [--plain-http]
+                                   [--plain-http]
 ```
 
 | Flag | Meaning |
@@ -51,7 +51,6 @@ $ yak render FILE.yak|DIR|REMOTE [-c context.yaml|context.json]... [-f FORMAT]
 | `--keep-null-documents` | Write the documents that evaluated to `null`. |
 | `--strict=false` | Turn [strict mode](#strict-mode) off. |
 | `--skip-schema-checks` | Fill in the defaults [schemas](SPEC.md#schemas) declare without checking any value against them. |
-| `--skip-render-deps` | Render only the package's own templates, not the [dependencies it renders](#rendering-dependencies). |
 | `--plain-http` | Fetch an `oci://` package over HTTP rather than HTTPS. |
 
 `-o` and `-O` cannot be given together.
@@ -87,64 +86,11 @@ Two templates that would write the same file, such as `app.yak` and
 `app.yaml.yak`, are an error. Nothing is written unless every template
 renders.
 
-A package's `yak.pkg` can say where its templates go and which of its files
-are copied along with them, with a top-level
-[`render`](SPEC.md#rendering-a-package) of `rules` and `includes`. Such a
-package needs `--output-dir`:
-
-```yaml
-package:
-  name: dsx
-render:
-  rules:
-    "/": "manifests/"
-  includes: [crds/, README.md]
-```
-
-```console
-$ yak render . --output-dir build
-```
-
-renders `app.yak` to `build/manifests/app.yaml`, and copies
-`crds/widgets.yaml` to `build/manifests/crds/widgets.yaml` and `README.md`
-to `build/manifests/README.md` as they are. An included file and a template
-that would write the same file are an error.
-
-### Rendering dependencies
-
-A directory that is a package, one with a `yak.pkg` of its own, also renders
-the dependencies its `yak.pkg` marks with
-[`render`](SPEC.md#rendering-dependencies), so it needs `--output-dir`.
-Without a rule, a dependency's templates go beneath a directory named for it,
-laid out as its own directory would be, or as its own `render.rules` lay
-them out, and the dependencies it renders in turn go beneath that one; with
-one, they go where the rule sends them. Its included files are copied the
-same way. Each
-dependency's templates read the same `-c` files, through the context file of
-their own package. A dependency beneath the directory is rendered as a
-dependency only, not as part of the directory too.
-
-```yaml
-package:
-  name: platform
-dependencies:
-  web:
-    source: git+https://github.com/acme/web.git@v2
-    render:
-      rules:
-        "/": "manifests/web/"
-        "tests/": null
-      transitive: [db]
-```
-
-```console
-$ yak render . --output-dir build
-```
-
-renders the package's own templates beneath `build/`, `web`'s beneath
-`build/manifests/web/` but for its tests, and `web`'s dependency `db`
-beneath `build/web/db/`. `--skip-render-deps` renders the package's own
-templates alone.
+A package renders the same way: only its own templates, at their paths,
+and never its [dependencies](SPEC.md#rendering-a-package), which are only
+imported. A package beneath the directory, one with a `yak.pkg` of its own,
+renders as part of the directory, each of its templates through its own
+package's context file.
 
 ### Rendering a remote package
 
@@ -409,34 +355,36 @@ an identifier unless `--name` is given.
 ### `yak add`
 
 ```console
-$ yak add SOURCE [--name NAME] [--render]
+$ yak add SOURCE [--name NAME] [--version VERSION]
 ```
 
 Adds a dependency to `yak.pkg`, keeping the rest of the file, comments
 included, as it was. `SOURCE` is a local path, to a package or to a module,
-or a [git or OCI reference](SPEC.md#remote-packages). The dependency is named after
+or a [git or OCI package](SPEC.md#remote-packages). The dependency is named after
 the package, as its own `yak.pkg` names it, or after the module's file, unless
 `--name` gives the import path it goes under. A local path is written
-relative to `yak.pkg`. The package is then synced, as by `yak sync`, so a
-remote package is vendored and pinned in `yak.lock` at once.
-
-`--render` writes the dependency as a mapping with `render: true`, so that
-[rendering the package](#rendering-dependencies) renders it too; a library
-cannot be added so.
+relative to `yak.pkg`. A remote package takes the versions `--version`
+accepts, or else `^` of its highest release, the tag of the highest version
+that is not a prerelease; a local path takes no `--version`. The package is
+then synced, as by `yak sync`, so a remote package is vendored and pinned in
+`yak.lock` at once.
 
 ```console
-$ yak add git+https://github.com/acme/lib.git@v1.2.0   # named as its yak.pkg names it
+$ yak add git+https://github.com/acme/lib.git   # named as its yak.pkg names it
+$ yak add oci://ghcr.io/acme/labels --version '~2.0'
 $ yak add ../shared --name common
-$ yak add --render git+https://github.com/acme/web.git@v2
 ```
 
 ```yaml
 dependencies:
-  lib: git+https://github.com/acme/lib.git@v1.2.0
-  common: ../shared
-  web:
-    source: git+https://github.com/acme/web.git@v2
-    render: true
+  - name: lib
+    source: git+https://github.com/acme/lib.git
+    version: ^1.4.0
+  - name: labels
+    source: oci://ghcr.io/acme/labels
+    version: ~2.0
+  - name: common
+    source: ../shared
 ```
 
 ### `yak remove`
@@ -459,16 +407,19 @@ another, into `vendor/` beneath its root, and rewrites `yak.lock`. The local
 packages beneath the root that it depends on are followed too. A package
 `yak.lock` pins is fetched at the pinned commit or digest, and one already vendored
 with the pinned content is not fetched at all, so `sync` needs no network
-when nothing changed. A dependency that `yak.lock` does not pin yet, or whose
-ref changed in `yak.pkg`, is fetched at the commit its ref names now. What
-`sync` vendors must match the hash `yak.lock` records.
+when nothing changed. A repository that `yak.lock` does not pin yet, or pins
+at a version some dependency on it does not accept, is fetched at the tag of
+its highest version that every dependency on it accepts; when none does,
+`sync` names the versions each asks for. What `sync` vendors must match the
+hash `yak.lock` records.
 
-`--update` resolves refs again, for the dependencies it names or, naming
-none, for every one: after `yak sync --update lib`, a `lib` that follows a
-branch moves to the branch's latest commit.
+`--update` resolves versions again, for the dependencies it names or, naming
+none, for every one: after `yak sync --update lib`, `lib` moves to its
+highest version that every dependency on it accepts.
 
 `sync` runs `git` for a git package, so git must be installed, and fetches
-with the credentials git already has. Anything in `vendor/` that no
+with the credentials git already has. It lists a repository's tags, with
+`git ls-remote` or from the registry, only when it picks a version. Anything in `vendor/` that no
 dependency needs is removed, and `vendor/` holds a `.gitignore` so that it is
 never committed, and a `yak.lock` recording what it holds, which rendering
 checks against the package's own.
@@ -689,8 +640,8 @@ $ yak spec render FILE.yakspec
 
 A spec file, named `NAME.yakspec`, says in one place what a release renders:
 the packages, the context each is rendered against, the options that
-[`yak render`](#yak-render)'s flags would otherwise give, and where every
-output goes. It is written in yak, but it is no module of the language:
+[`yak render`](#yak-render)'s flags would otherwise give, and the directory
+every output goes beneath. It is written in yak, but it is no module of the language:
 nothing imports it, and it belongs to no package, so one inside a package's
 directory is an error.
 
@@ -716,18 +667,10 @@ context:
   region: "eu-west-1"
   replicas: 2
 
-render:
-  rules:
-    "tests/": null
-
 packages:
   - source: "web"
     context:
       replicas: 4
-    render:
-      rules:
-        "/": "manifests/"
-        "deploy/app.toml.yak": "config/web.toml"
   - source: "db"
 ```
 
@@ -749,74 +692,36 @@ otherwise. It takes these keys:
 | `packages` | The packages to render, in order. Required. | |
 | `output` | The directory every output goes beneath, relative to the spec file. | `"build"` |
 | `context` | The context every package is rendered against. | `{}` |
-| `render` | A mapping whose `rules` say where every package's outputs go. | |
 | `format` | As `--format`. | as for a directory |
 | `strict` | `false` renders the packages as `--strict=false` does. | `true` |
 | `keepNullDocuments` | As `--keep-null-documents`. | `false` |
 | `skipSchemaChecks` | As `--skip-schema-checks`. | `false` |
 | `skipPackageContext` | As `--skip-package-context`. | `false` |
-| `skipRenderDeps` | As `--skip-render-deps`. | `false` |
 | `plainHttp` | As `--plain-http`. | `false` |
 
 Each entry of `packages` is a mapping. Its `source` is a package's directory,
 relative to the spec file, or a [git or OCI reference](SPEC.md#remote-packages),
 which is fetched as `yak render` fetches one; either way it must hold a
-`yak.pkg` at its root. It may carry `context` and `render.rules` of its own,
-which apply to that package alone. Its `context` merges over the top-level one as a
-later `-c` file merges over an earlier one, and the result is what the
-package's [context file](#package-context) reads. Its rules are added to the
-top-level ones, replacing any with the same key. With the spec above, `web`
-reads `replicas: 4` and `db` reads `replicas: 2`.
+`yak.pkg` at its root. It may carry a `context` of its own, which merges
+over the top-level one as a later `-c` file merges over an earlier one, and
+the result is what the package's [context file](#package-context) reads.
+With the spec above, `web` reads `replicas: 4` and `db` reads `replicas: 2`.
 
-Without a rule, a package's templates go beneath a directory named for the
-package, laid out as [rendering a directory](#rendering-a-directory) lays
-them out under `--output-dir`, by the package's own
-[`render.rules`](SPEC.md#rendering-a-package) when it has them. Its included
-files go with them, and the spec's rules cover them as they do templates. A
-rule's key says which of the package's templates it covers, relative to the
-package root, and its value where they go, relative to `output`:
-
-| Key | Covers |
-| --- | --- |
-| `"service.yak"` | That template. |
-| `"README.md"` | That included file. |
-| `"deploy/"` | Every template beneath the directory. |
-| `"/"` | Every template of the package. |
-
-| Value | Sends them |
-| --- | --- |
-| `"config/web.toml"` | To that file, which only a template's key can be sent to. Its extension chooses the format, as `-o` does. |
-| `"manifests/"` | Beneath that directory, each at its path beneath the key, named as `-O` names it. |
-| `"/"` | Beneath `output` itself, as a directory sends them. |
-| `null` | Nowhere: they are not rendered. |
-
-A key or a value may begin with `/`, which changes nothing: `"/deploy/"`
-covers what `"deploy/"` does, and `"/manifests/"` sends where `"manifests/"`
-does. The longest key that covers a template decides where it goes, so a
-template's key overrides its directory's, and `"deploy/"` overrides `"/"`. The
-keys and values are quoted, since they are not identifiers. A package's
-[`yak.pkg`](SPEC.md#rendering-dependencies) writes the rules of the
-dependencies it renders the same way. The spec above writes:
+Each package's templates go beneath a directory of `output` named for the
+package, as its `yak.pkg` names it, laid out as
+[rendering a directory](#rendering-a-directory) lays them out under
+`--output-dir`. The spec above writes:
 
 ```text
-build/manifests/service.yaml
-build/manifests/deploy/app.yaml
-build/config/web.toml
+build/web/service.yaml
+build/web/deploy/app.yaml
+build/web/deploy/app.toml
 build/db/db.yaml
 ```
 
-A top-level rule that covers no template of any package is an error, and so
-is a package's own rule that covers none of its templates. Two templates of
-one package that would write the same file are an error; when templates of
-two packages would, the package later in `packages` wins, so a package can
-overlay what an earlier one writes. Nothing is written unless every template
-renders.
-
-A package also renders the dependencies its `yak.pkg` marks with `render`,
-unless `skipRenderDeps` is `true`. They go where
-[rendering the package as a directory](#rendering-dependencies) would send
-them, with the directory named for the package, such as `build/web/`, as its
-`--output-dir`. The spec's rules cover the package's own templates alone.
+Two templates that would write the same file are an error, whether they
+belong to one package or to two packages of the same name. Nothing is
+written unless every template renders.
 
 ## Diagnostics
 

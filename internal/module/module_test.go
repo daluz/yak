@@ -27,7 +27,9 @@ func tree(t *testing.T, files map[string]string) string {
 
 func TestResolve(t *testing.T) {
 	dir := tree(t, map[string]string{
-		"yak.pkg":           "package:\n  name: app\ndependencies:\n  a: one\n  a.b: {source: two, render: {transitive: true}}\n  m: one/m.yak\n  l: one/l.yakl\n",
+		"yak.pkg": "package:\n  name: app\ndependencies:\n" +
+			"  - {name: a, source: one}\n  - {name: a.b, source: two}\n" +
+			"  - {name: m, source: one/m.yak}\n  - {name: l, source: one/l.yakl}\n",
 		"one/yak.pkg":       "package:\n  name: one\n",
 		"one/b/c.yak":       "",
 		"one/m.yak":         "",
@@ -80,17 +82,17 @@ func TestResolveOutsideAPackage(t *testing.T) {
 // directory of its package, and that a package vendored there finds what it
 // depends on beside it.
 func TestResolveVendored(t *testing.T) {
-	const lib = "git+https://example.com/acme/lib.git//pkgs/lib@v1"
-	const util = "git+ssh://git@example.com/acme/util.git"
+	const lib = "  - {name: lib, source: \"git+https://example.com/acme/lib.git//pkgs/lib\", version: ^1.0.0}\n"
+	const util = "  - {name: util, source: \"git+ssh://git@example.com/acme/util.git\", version: ^2.0.0}\n"
 	const lock = "packages:\n" +
-		"  example.com/acme/lib: {source: \"https://example.com/acme/lib.git\", ref: v1, commit: a, hash: h1}\n" +
-		"  example.com/acme/util: {source: \"ssh://git@example.com/acme/util.git\", commit: b, hash: h2}\n"
+		"  example.com/acme/lib: {source: \"https://example.com/acme/lib.git\", version: v1.2.0, commit: a, hash: h1}\n" +
+		"  example.com/acme/util: {source: \"ssh://git@example.com/acme/util.git\", version: 2.0.0, commit: b, hash: h2}\n"
 	dir := tree(t, map[string]string{
-		"yak.pkg":         "package:\n  name: app\ndependencies:\n  lib: " + lib + "\n",
+		"yak.pkg":         "package:\n  name: app\ndependencies:\n" + lib,
 		"yak.lock":        lock,
 		"vendor/yak.lock": lock,
 		"app.yak":         "",
-		"vendor/example.com/acme/lib/pkgs/lib/yak.pkg": "package:\n  name: lib\ndependencies:\n  util: " + util + "\n",
+		"vendor/example.com/acme/lib/pkgs/lib/yak.pkg": "package:\n  name: lib\ndependencies:\n" + util,
 		"vendor/example.com/acme/lib/pkgs/lib/x.yakl":  "",
 		"vendor/example.com/acme/util/yak.pkg":         "package:\n  name: util\n",
 		"vendor/example.com/acme/util/y.yak":           "",
@@ -112,8 +114,8 @@ func TestResolveVendored(t *testing.T) {
 
 	for name, files := range map[string]map[string]string{
 		"vendor/ is out of date": {"vendor/yak.lock": strings.Replace(lock, "commit: a", "commit: old", 1)},
-		"yak.lock is out of date": {"yak.pkg": "package:\n  name: app\ndependencies:\n  lib: " +
-			strings.Replace(lib, "@v1", "@v2", 1) + "\n"},
+		"yak.lock is out of date": {"yak.pkg": "package:\n  name: app\ndependencies:\n" +
+			strings.Replace(lib, "^1.0.0", "^1.3.0", 1)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for file, src := range files {
@@ -151,6 +153,8 @@ func TestParseSource(t *testing.T) {
 			module.Source{OCI: true, Repo: "ghcr.io/acme/lib", Ref: "1.2.0", Key: "ghcr.io/acme/lib"}},
 		{"oci://localhost:5000/acme/lib@sha256:abc",
 			module.Source{OCI: true, Repo: "localhost:5000/acme/lib", Ref: "sha256:abc", Key: "localhost/acme/lib"}},
+		{"oci://ghcr.io/acme/lib",
+			module.Source{OCI: true, Repo: "ghcr.io/acme/lib", Key: "ghcr.io/acme/lib"}},
 	}
 	for _, tc := range tests {
 		got, err := module.ParseSource(tc.target)
@@ -168,7 +172,6 @@ func TestParseSource(t *testing.T) {
 		"git+https://github.com/acme/lib.git@":  "nothing follows",
 		"git+https://github.com/acme/lib//../x": "is not a directory inside the repository",
 		"git+https://github.com/":               "names no repository",
-		"oci://ghcr.io/acme/lib":                "names no tag or digest",
 		"oci://ghcr.io":                         "names no repository",
 		"oci://../victim:1":                     "names no repository",
 		"git+https://host/..":                   "names no repository",
@@ -188,38 +191,34 @@ func TestResolveErrors(t *testing.T) {
 		path string
 		want string
 	}{
-		{"inside a mapped module", pkg + "dependencies:\n  m: m.yak\n", "m.x", "is not inside a package"},
-		{"a mapped package", pkg + "dependencies:\n  p: lib\n", "p", "maps \"p\" to the package"},
-		{"a mapped directory that is not a package", pkg + "dependencies:\n  p: plain\n", "p.x", "which is not a package"},
-		{"a mapped module that is missing", pkg + "dependencies:\n  m: gone.yak\n", "m", "which does not exist"},
-		{"mapping the standard library", pkg + "dependencies:\n  std.x: lib\n", "q", "reserved for the standard library"},
-		{"a key that is not a path", pkg + "dependencies:\n  a-b: lib\n", "q", "is not a module path"},
-		{"an OCI package that is not vendored", pkg + "dependencies:\n  r: oci://example.com/r:1\n", "r.x", "which is not vendored; run yak sync"},
-		{"a git package that is not vendored", pkg + "dependencies:\n  r: git+https://example.com/r.git@v1\n", "r.x", "which is not vendored; run yak sync"},
+		{"inside a mapped module", pkg + "dependencies:\n  - {name: m, source: m.yak}\n", "m.x", "is not inside a package"},
+		{"a mapped package", pkg + "dependencies:\n  - {name: p, source: lib}\n", "p", "maps \"p\" to the package"},
+		{"a mapped directory that is not a package", pkg + "dependencies:\n  - {name: p, source: plain}\n", "p.x", "which is not a package"},
+		{"a mapped module that is missing", pkg + "dependencies:\n  - {name: m, source: gone.yak}\n", "m", "which does not exist"},
+		{"mapping the standard library", pkg + "dependencies:\n  - {name: std.x, source: lib}\n", "q", "reserved for the standard library"},
+		{"a name that is not a path", pkg + "dependencies:\n  - {name: a-b, source: lib}\n", "q", "is not a module path"},
+		{"an OCI package that is not vendored", pkg + "dependencies:\n  - {name: r, source: \"oci://example.com/r\", version: ^1.0.0}\n", "r.x", "which is not vendored; run yak sync"},
+		{"a git package that is not vendored", pkg + "dependencies:\n  - {name: r, source: \"git+https://example.com/r.git\", version: ^1.0.0}\n", "r.x", "which is not vendored; run yak sync"},
 		{"an unknown field", pkg + "modules: {}\n", "q", "field modules not found"},
-		{"a package without a name", "dependencies: {}\n", "q", "the package has no name"},
+		{"a package without a name", "dependencies: []\n", "q", "the package has no name"},
 		{"a name that is not an identifier", "package:\n  name: a-b\n", "q", "cannot name a package"},
 		{"a context file above the package", pkg + "  context: ../ctx.yak\n", "q", "is not a path beneath the package root"},
 		{"an absolute context file", pkg + "  context: /ctx.yak\n", "q", "is not a path beneath the package root"},
 		{"a context file that is no template", pkg + "  context: ctx.yaml\n", "q", `the context file "ctx.yaml" is not a .yak template`},
 		{"a list of context files", pkg + "  context: [ctx.yaml]\n", "q", "names one .yak template that answers the context, not a list"},
 		{"a context that is no path", pkg + "  context: 1\n", "q", "package.context must name a .yak template"},
-		{"a dependency without a source", pkg + "dependencies:\n  p: {render: true}\n", "q", "dependencies.p has no source"},
-		{"an unknown dependency key", pkg + "dependencies:\n  p: {source: lib, renders: true}\n", "q", "dependencies.p.renders is not a key of a dependency"},
-		{"a render that is no mapping", pkg + "dependencies:\n  p: {source: lib, render: [a]}\n", "q", "render must be true, false or a mapping"},
-		{"an unknown render key", pkg + "dependencies:\n  p: {source: lib, render: {rule: {}}}\n", "q", "render.rule is not a key of render"},
-		{"a rule sent to a number", pkg + "dependencies:\n  p: {source: lib, render: {rules: {\"/\": 1}}}\n", "q", "rules: / must be sent to a path or to null"},
-		{"a transitive dependency named twice", pkg + "dependencies:\n  p: {source: lib, render: {transitive: [a, a]}}\n", "q", "names a twice"},
-		{"a transitive name that is no path", pkg + "dependencies:\n  p: {source: lib, render: {transitive: [a-b]}}\n", "q", `"a-b" is not a module path`},
-		{"a rendered library", pkg + "dependencies:\n  l: {source: l.yakl, render: true}\n", "q", "is a library, which can be imported but not rendered"},
-		{"a module with transitive dependencies", pkg + "dependencies:\n  m: {source: m.yak, render: {transitive: true}}\n", "q", "is a module, which has no dependencies"},
-		{"a package render that is no mapping", pkg + "render: true\n", "q", "render must be a mapping of rules and includes"},
-		{"an unknown package render key", pkg + "render: {transitive: true}\n", "q", "render.transitive is not a key of render; it takes rules and includes"},
-		{"includes that are no sequence", pkg + "render: {includes: crds/}\n", "q", "render.includes must be a sequence"},
-		{"an include that is no path", pkg + "render: {includes: [1]}\n", "q", "render.includes must name files and directories"},
-		{"an include climbing out", pkg + "render: {includes: [../x]}\n", "q", `render.includes: "../x" is not a path beneath the package root`},
-		{"the whole package included", pkg + "render: {includes: [/]}\n", "q", `render.includes: "/" is not a path beneath the package root`},
-		{"a package rule sent to a number", pkg + "render: {rules: {\"/\": 1}}\n", "q", "render.rules: / must be sent to a path or to null"},
+		{"dependencies that are a mapping", pkg + "dependencies:\n  p: lib\n", "q", "dependencies must be a list of entries of name, source and version"},
+		{"a dependency that is no mapping", pkg + "dependencies:\n  - lib\n", "q", "dependencies[0] must be a mapping of name, source and version"},
+		{"an unknown dependency key", pkg + "dependencies:\n  - {name: p, source: lib, ref: v1}\n", "q", "dependencies[0].ref is not a key of a dependency"},
+		{"a source that is no string", pkg + "dependencies:\n  - {name: p, source: 1}\n", "q", "dependencies[0].source must be a string"},
+		{"a dependency without a name", pkg + "dependencies:\n  - {source: lib}\n", "q", "dependencies[0] has no name"},
+		{"a dependency without a source", pkg + "dependencies:\n  - {name: p}\n", "q", "dependencies[0] has no source"},
+		{"a name given twice", pkg + "dependencies:\n  - {name: p, source: lib}\n  - {name: p, source: plain}\n", "q", `dependencies[1].name: "p" names two dependencies`},
+		{"a local path with a version", pkg + "dependencies:\n  - {name: p, source: lib, version: ^1.0.0}\n", "q", "the local path lib has no version"},
+		{"a remote source with a ref", pkg + "dependencies:\n  - {name: r, source: \"git+https://example.com/r.git@v1\", version: ^1.0.0}\n", "q", `names "v1"; leave it out of the source and give a version`},
+		{"a remote source without a version", pkg + "dependencies:\n  - {name: r, source: \"oci://example.com/r\"}\n", "q", "dependencies[0] has no version"},
+		{"a version that is no spec", pkg + "dependencies:\n  - {name: r, source: \"oci://example.com/r\", version: \"^1.x.0-\"}\n", "q", "dependencies[0].version: cannot read"},
+		{"a package render", pkg + "render: {rules: {\"/\": \"out/\"}}\n", "q", "field render not found"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
