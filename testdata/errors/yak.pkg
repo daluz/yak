@@ -7,3 +7,5 @@ dependencies:
   - name: missing
     source: git+https://example.com/acme/missing.git
     version: ^1.0.0
+  - name: loop
+    source: third_party/loop

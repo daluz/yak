@@ -807,9 +807,10 @@ write `name = path`.
 
 A module holds exactly one document, evaluated against the importer's context,
 so `$$` reads the same data in both while `$filepath` names the module's
-own file. A module is loaded once per document however often it is imported,
-and modules may import each other in a cycle as long as no value depends on
-itself.
+own file, unless the import enters a [package](#packages) with a context file
+of its own. A module is loaded once per document for each context it is
+evaluated against, however often it is imported, and modules may import each
+other in a cycle as long as no value depends on itself.
 
 ### Packages
 
@@ -825,6 +826,15 @@ above. A file in no package is a module all the same.
 A template the package holds is rendered against what the package's
 [context file](YAKPKG.md#the-package-context) renders, when it names one,
 rather than against the [context](#context) the rendering is given.
+
+So is a module a dependency holds: an import that enters a package with a
+context file from another package evaluates that file against the importer's
+context, and the module reads what it renders. Each importer can so hand a
+dependency a context of its own, and a module that two importers hand
+different contexts is evaluated once for each. An import that comes back
+into a package through a cycle of imports reads the context the package had
+when the cycle entered it, and importing a package while its own context file
+is being evaluated is an error.
 
 ### Resolution
 
@@ -1564,7 +1574,8 @@ comprehension is built; the element stays lazy.
 `$context`, `$ctx` or `$$` is a mapping of data supplied from outside the
 template. It is shared by every document, and when the template's
 [package](#packages) has a [context file](YAKPKG.md#the-package-context), it
-is what that file renders.
+is what that file renders. A module of another package with a context file
+reads what that file renders instead.
 
 Context data is plain YAML or JSON, not yak: a `\(` in a context string is a
 `\(`, and an unquoted scalar is the string YAML reads it as. Several sources

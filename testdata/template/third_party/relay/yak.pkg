@@ -1,0 +1,6 @@
+package:
+  name: relay
+  context: context.yak
+dependencies:
+  - name: greeter
+    source: ../greeter

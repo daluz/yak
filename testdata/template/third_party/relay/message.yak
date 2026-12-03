@@ -1,0 +1,3 @@
+import greeter.message
+
+text: message.text

@@ -2091,6 +2091,11 @@ The `<<: $$` comes last, so a `-c` file can still set `replicas` itself.
 `yak render context.yak -c prod.yaml` shows the context the templates read,
 and `--skip-package-context` renders them with the `-c` files alone.
 
+A dependency's context file works the same way for its own modules. It is
+evaluated against the context of the template that imports it, so `web` can
+import a library with `env: prod` in its `$$`, and the library's context file
+fills in its defaults around that rather than around the `-c` files.
+
 ## 21. Output formats
 
 The same template can render JSON, JSONC, KYAML, TOML and more. `-f` picks

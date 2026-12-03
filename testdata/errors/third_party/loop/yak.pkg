@@ -1,0 +1,6 @@
+package:
+  name: loop
+  context: context.yak
+dependencies:
+  - name: back
+    source: ../back

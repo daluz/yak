@@ -28,8 +28,8 @@ type TemplateRequest struct {
 	// Context, when set, is the context itself, and ContextPaths is not
 	// read.
 	Context eval.Value
-	// SkipPackageContext hands the template the merged context files
-	// without evaluating its package's context file.
+	// SkipPackageContext hands the template and every module it imports the
+	// merged context files, evaluating no package's context file.
 	SkipPackageContext bool
 	Out                io.Writer
 	// Options selects the output format and its indentation. The zero
@@ -62,31 +62,35 @@ func Template(req TemplateRequest) error {
 		return fmt.Errorf("finding the working directory: %w", err)
 	}
 	run := eval.Run{FilePath: name, Workdir: workdir, NonStrict: req.NonStrict, SkipChecks: req.SkipChecks}
+	var contexts *module.Contexts
 	if !req.SkipPackageContext {
+		contexts = module.NewContexts(func(path string, context eval.Value, c *module.Contexts) (eval.Value, error) {
+			return packageContext(path, context, run, c)
+		})
 		pkg, err := module.FindPackage(filepath.Dir(name))
 		if err != nil {
 			return err
 		}
-		if pkg != nil && pkg.Context != "" && !pkg.IsContext(name) {
-			if context, err = packageContext(pkg.ContextPath(), context, run); err != nil {
+		if pkg != nil && !pkg.IsContext(name) {
+			if context, err = contexts.Enter(pkg, context); err != nil {
 				return err
 			}
 		}
 	}
-	return Render(run, src, context, req.Out, req.Options)
+	return renderWith(run, src, context, req.Out, req.Options, contexts)
 }
 
 // packageContext evaluates the context file at path against context and
 // answers what it renders, read back as a context file is, so that a
 // template sees plain data whatever the context file computed.
-func packageContext(path string, context eval.Value, run eval.Run) (eval.Value, error) {
+func packageContext(path string, context eval.Value, run eval.Run, contexts *module.Contexts) (eval.Value, error) {
 	src, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("reading the package context: %w", err)
 	}
 	run.FilePath = path
 	var buf bytes.Buffer
-	if err := Render(run, src, context, &buf, render.DefaultOptions()); err != nil {
+	if err := renderWith(run, src, context, &buf, render.DefaultOptions(), contexts); err != nil {
 		return nil, err
 	}
 	return ctxfile.Decode(path, buf.Bytes())
@@ -116,6 +120,12 @@ func CheckSchemas(path string) error {
 // source and is what "$yak", "$filepath" and "$workdir"
 // report, along with the format opts selects.
 func Render(run eval.Run, src []byte, context eval.Value, w io.Writer, opts render.Options) error {
+	return renderWith(run, src, context, w, opts, nil)
+}
+
+// renderWith renders as Render does, loading modules against the contexts
+// of their packages when contexts is set.
+func renderWith(run eval.Run, src []byte, context eval.Value, w io.Writer, opts render.Options, contexts *module.Contexts) error {
 	run.Format = opts.Format.String()
 	stream, err := parser.Parse(run.FilePath, src)
 	if err != nil {
@@ -123,7 +133,9 @@ func Render(run eval.Run, src []byte, context eval.Value, w io.Writer, opts rend
 	}
 	docs := make([]eval.Value, 0, len(stream.Docs))
 	for _, doc := range stream.Docs {
-		vs, err := eval.Documents(doc, context, run, module.NewLoader(run.Strict()))
+		loader := module.NewLoader(run.Strict())
+		loader.Contexts = contexts
+		vs, err := eval.Documents(doc, context, run, loader)
 		if err != nil {
 			return err
 		}

@@ -21,6 +21,9 @@ type docState struct {
 	// read from.
 	run     Run
 	session *Session
+	// context is the mapping "$$" answers, which a module is handed by the
+	// file that imports it.
+	context Value
 	// module records a document read by an import rather than rendered.
 	module bool
 	// spread records a section written with "---:", which writes several
@@ -33,9 +36,8 @@ type docState struct {
 
 // Session is the state a document and every module it imports have in common.
 type Session struct {
-	run     Run
-	context Value
-	mods    Modules
+	run  Run
+	mods Modules
 	// builtins are the members of the root module. They are found only after
 	// every binding in scope, so a let of the same name shadows one rather
 	// than colliding with it.
@@ -60,8 +62,8 @@ func (s *Session) skipping() bool { return s.run.SkipChecks && s.choosing == 0 }
 type Modules interface {
 	Root() []*Builtin
 	// Import answers the root of the module node names, which is evaluated
-	// in s the first time it is read.
-	Import(s *Session, node *ast.Import) (*Thunk, error)
+	// in s the first time it is read. context is the importer's "$$".
+	Import(s *Session, node *ast.Import, context Value) (*Thunk, error)
 }
 
 // Env is the lexical environment of an expression.
@@ -276,7 +278,7 @@ func Documents(doc *ast.Document, context Value, run Run, mods Modules) ([]Value
 	if context == nil {
 		context = NewObject()
 	}
-	v, err := newSession(context, run, mods).document(doc, run.FilePath, false).Value()
+	v, err := newSession(run, mods).document(doc, run.FilePath, context, false).Value()
 	if err != nil {
 		return nil, err
 	}
@@ -306,8 +308,8 @@ func spreadValue(doc *ast.Document) ast.Node {
 	return doc.Body
 }
 
-func newSession(context Value, run Run, mods Modules) *Session {
-	s := &Session{run: run, context: context, mods: mods, builtins: map[string]*Builtin{}}
+func newSession(run Run, mods Modules) *Session {
+	s := &Session{run: run, mods: mods, builtins: map[string]*Builtin{}}
 	for _, b := range mods.Root() {
 		s.builtins[b.Name] = b
 	}
@@ -315,17 +317,17 @@ func newSession(context Value, run Run, mods Modules) *Session {
 }
 
 // Document answers the root of doc, a module read from file, which is
-// evaluated in the session the first time it is read. "$yak" describes the
-// run as it does for the template, except that it names file as the one
-// being read.
-func (s *Session) Document(doc *ast.Document, file string) *Thunk {
-	return s.document(doc, file, true)
+// evaluated in the session against context the first time it is read.
+// "$yak" describes the run as it does for the template, except that it names
+// file as the one being read.
+func (s *Session) Document(doc *ast.Document, file string, context Value) *Thunk {
+	return s.document(doc, file, context, true)
 }
 
-func (s *Session) document(doc *ast.Document, file string, module bool) *Thunk {
+func (s *Session) document(doc *ast.Document, file string, context Value, module bool) *Thunk {
 	run := s.run
 	run.FilePath = file
-	ds := &docState{yak: yakMapping(run), run: run, session: s, module: module, spread: doc.Spread}
+	ds := &docState{yak: yakMapping(run), run: run, session: s, context: context, module: module, spread: doc.Spread}
 	ds.root = &Thunk{node: doc.Body, env: &Env{doc: ds}, pos: doc.Pos()}
 	return ds.root
 }
@@ -356,7 +358,7 @@ func evalNode(n ast.Node, env *Env) (Value, error) {
 		}
 		return env.doc.root.Value()
 	case *ast.Context:
-		return env.doc.session.context, nil
+		return env.doc.context, nil
 	case *ast.Yak:
 		return env.doc.yak, nil
 	case *ast.FilePath:

@@ -5,3 +5,7 @@ dependencies:
     source: third_party/shared
   - name: base
     source: third_party/base.yak
+  - name: greeter
+    source: third_party/greeter
+  - name: relay
+    source: third_party/relay

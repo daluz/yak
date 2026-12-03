@@ -47,7 +47,8 @@ func newRenderCommand() *cobra.Command {
 			"$context, $ctx or $$. When the template's yak.pkg names a context file as\n" +
 			"package.context, that template is evaluated against them and what it\n" +
 			"renders is the context instead, unless --skip-package-context is given.\n" +
-			"Rendering a directory leaves the context file out.\n\n" +
+			"A module of a dependency that names one reads what it renders against\n" +
+			"the importer's context. Rendering a directory leaves the context file out.\n\n" +
 			"The output format defaults to YAML. A template named for a format, such\n" +
 			"as app.toml.yak, writes that format; naming an output file with a known\n" +
 			"extension takes precedence over the template's name, and --format over\n" +
@@ -105,7 +106,7 @@ func newRenderCommand() *cobra.Command {
 	cmd.Flags().StringArrayVarP(&contexts, "context", "c", nil,
 		"YAML or JSON file to merge into $context (repeatable; later files win)")
 	cmd.Flags().BoolVar(&skipCtx, "skip-package-context", false,
-		"read the context files as they are, without the context file of the template's package")
+		"read the context files as they are, without the context file of any package")
 	cmd.Flags().StringVarP(&output, "output", "o", "",
 		"write the rendered output to this file instead of standard output, which - names")
 	cmd.Flags().BoolVarP(&automatic, "automatic-output", "O", false,

@@ -841,6 +841,47 @@ func TestRenderThePackageContextItself(t *testing.T) {
 	}
 }
 
+// dependencyContextPackage writes a package web, whose context file counts
+// the times it is evaluated, depending on a package lib, whose context file
+// fills in a tier and whose module imports a module of web back.
+func dependencyContextPackage(t *testing.T) string {
+	dir := t.TempDir()
+	write(t, dir, "web/yak.pkg", "package:\n  name: web\n  context: context.yak\ndependencies:\n  - name: lib\n    source: ../lib\n")
+	write(t, dir, "web/context.yak", "<<: $$\nweb: ($$?.web ?? 0) + 1\n")
+	write(t, dir, "web/names.yak", "web: $$?.web\ntier: $$?.tier\n")
+	write(t, dir, "lib/yak.pkg", "package:\n  name: lib\n  context: context.yak\ndependencies:\n  - name: web\n    source: ../web\n")
+	write(t, dir, "lib/context.yak", "tier: \"gold\"\n<<: $$\n")
+	write(t, dir, "lib/info.yak", "import web.names\ntier: $$.tier\nback: names\n")
+	return write(t, dir, "web/app.yak", "import lib.info\ninfo: info\ncontext: $$\n")
+}
+
+func TestRenderEvaluatesTheContextOfADependency(t *testing.T) {
+	tmpl := dependencyContextPackage(t)
+
+	out, err := run(t, "render", tmpl)
+	if err != nil {
+		t.Fatalf("render returned error: %v", err)
+	}
+	want := "info:\n  tier: gold\n  back:\n    web: 1\n    tier: null\ncontext:\n  web: 1\n"
+	if out != want {
+		t.Errorf("stdout = %q, want %q", out, want)
+	}
+}
+
+func TestRenderSkipsTheContextOfEveryPackage(t *testing.T) {
+	tmpl := dependencyContextPackage(t)
+	tier := write(t, t.TempDir(), "tier.yaml", "tier: silver\n")
+
+	out, err := run(t, "render", tmpl, "-c", tier, "--skip-package-context")
+	if err != nil {
+		t.Fatalf("render returned error: %v", err)
+	}
+	want := "info:\n  tier: silver\n  back:\n    web: null\n    tier: silver\ncontext:\n  tier: silver\n"
+	if out != want {
+		t.Errorf("stdout = %q, want %q", out, want)
+	}
+}
+
 func TestPackageAddAndRemove(t *testing.T) {
 	dir := project(t)
 	write(t, dir, "../shared/yak.pkg", "package:\n  name: shared\n")

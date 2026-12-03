@@ -1,0 +1,11 @@
+## greeter and relay name context files in their yak.pkg: each one's modules
+## read what it renders from the importer's context, and relay hands greeter
+## its own.
+import {
+  greeter.message
+  relayed = relay.message
+}
+
+direct: message.text
+relayed: relayed.text
+context: $$

@@ -84,7 +84,12 @@ context file is evaluated as any template is, so `$filepath` names it and
 `$yak.format` is `yaml`, the format it is read back from. Rendering the context
 file itself renders it against the context it is given.
 
-Only the package of the template being rendered evaluates its context file: a
-module it imports reads the importer's context, whatever package the module is
-in. [CLI.md](CLI.md#package-context) describes how a rendering hands it the
-context and how to skip it.
+A dependency's context file applies to its modules too. An import that enters
+the package from another evaluates the context file against the importer's
+context, so each importer can hand the dependency its own values, and the
+dependency fills in what it needs around them. A module that two importers
+hand different contexts is evaluated once for each; a package without a
+context file hands its modules the importer's context as it is.
+[Packages](SPEC.md#packages) describes how a cycle of imports reads it, and
+[CLI.md](CLI.md#package-context) how a rendering hands it the context and how
+to skip it.

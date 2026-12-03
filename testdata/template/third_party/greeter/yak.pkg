@@ -1,0 +1,3 @@
+package:
+  name: greeter
+  context: context.yak

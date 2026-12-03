@@ -1,0 +1,5 @@
+## loop's context file imports back, which imports loop again before its
+## context exists.
+import loop.defaults
+
+region: defaults.region

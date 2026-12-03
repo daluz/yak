@@ -1,0 +1,1 @@
+third_party/back/region.yak:1:8: the package loop at third_party/loop is imported while its own context file is being evaluated

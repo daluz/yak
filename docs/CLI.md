@@ -43,7 +43,7 @@ $ yak render FILE.yak|DIR|REMOTE [-c context.yaml|context.json]... [-f FORMAT]
 | Flag | Meaning |
 | --- | --- |
 | `-c`, `--context FILE` | Merge a YAML or JSON file into `$context`. Repeatable. |
-| `--skip-package-context` | Read the context files as they are, without the [package context](#package-context). |
+| `--skip-package-context` | Read the context files as they are, without any package's [context file](#package-context). |
 | `-f`, `--format NAME` | Write this [output format](#output-formats). |
 | `-o`, `--output FILE` | Write to this file rather than standard output, which `-` names. |
 | `-O`, `--automatic-output` | Write to a file named after the template. |
@@ -169,8 +169,11 @@ shows the context the templates would read:
 $ yak render context.yak -c prod.yaml
 ```
 
-`--skip-package-context` hands the templates the merged `-c` files as they
-are.
+The modules of a dependency with a context file of its own read what that
+file renders against their importer's context, as
+[YAKPKG.md](YAKPKG.md#the-package-context) describes.
+`--skip-package-context` evaluates no package's context file, and hands the
+templates and every module they import the merged `-c` files as they are.
 
 ### Where the output goes
 

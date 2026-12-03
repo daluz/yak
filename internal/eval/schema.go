@@ -43,14 +43,14 @@ func (d *docState) declare(schemas map[string]*schema) error {
 	if d.module {
 		return errorf(s.decl.Pos(), "a module cannot declare a schema for the context; only the template being rendered can")
 	}
-	v, err := s.apply(d.session.context, s.decl.Pos(), false)
+	v, err := s.apply(d.context, s.decl.Pos(), false)
 	if err != nil {
 		return err
 	}
 	if err := Force(v); err != nil {
 		return annotate(err, s.decl.Pos())
 	}
-	d.session.context = v
+	d.context = v
 	return nil
 }
 
@@ -116,7 +116,7 @@ func (e *Env) moduleSchema(module, name string, pos token.Pos) (*schema, error) 
 		return nil, errorf(pos, "%q is not an imported module, so %q names no schema", module, module+"."+name)
 	}
 	s := e.doc.session
-	root, err := s.mods.Import(s, imp)
+	root, err := s.mods.Import(s, imp, e.doc.context)
 	if err != nil {
 		return nil, err
 	}
@@ -614,8 +614,8 @@ func found(v Value) string {
 // type without coming back to itself. Naming a module's schema loads the
 // module, as it does when rendering.
 func CheckSchemas(doc *ast.Document, run Run, mods Modules) error {
-	s := newSession(NewObject(), run, mods)
-	return checkNames(doc.Body, &Env{doc: &docState{yak: yakMapping(run), run: run, session: s}})
+	s := newSession(run, mods)
+	return checkNames(doc.Body, &Env{doc: &docState{yak: yakMapping(run), run: run, session: s, context: NewObject()}})
 }
 
 // checkNames checks the schemas and tags beneath n, which is read in env.
