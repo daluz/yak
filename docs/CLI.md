@@ -65,7 +65,7 @@ a [spec file](YAKSPEC.md), which `yak spec render` renders.
 
 ### Rendering a directory
 
-Given a directory, `render` renders every `.yak` template beneath it as it
+By default, `render` renders every `.yak` template beneath a directory as it
 would render each one alone, with the same context files, format and flags.
 Libraries are left out, and so is every file or directory whose name begins
 with `.`, and the `vendor/` directory at the root of a package, which holds
@@ -86,11 +86,20 @@ Two templates that would write the same file, such as `app.yak` and
 `app.yaml.yak`, are an error. Nothing is written unless every template
 renders.
 
-A package renders the same way: only its own templates, at their paths,
-and never its [dependencies](SPEC.md#rendering-a-package), which are only
-imported. A package beneath the directory, one with a `yak.pkg` of its own,
-renders as part of the directory, each of its templates through its own
-package's context file.
+Discovery leaves out declared [hooks](YAKPKG.md#hooks). It visits nested
+packages, each with its own hooks and the original inputs. At a package
+root with `hooks.outputs`, the [outputs plan](YAKPKG.md#the-outputs-plan)
+replaces discovery: only selected templates and dependencies render.
+The plan's destinations are relative to `--output-dir`, or to the package
+root with `-O` alone. A dependency writes under the selecting package's
+output, not beside its sources.
+
+Rendering a single file bypasses selection, so you can inspect the plan
+before glob and dependency expansion:
+
+```console
+$ yak render _outputs.yak -c production.yaml
+```
 
 ### Rendering a remote package
 
@@ -150,30 +159,31 @@ YAML, which accepts most JSON too.
 ### Package context
 
 A package can name a context file in its `yak.pkg`, as
-[`package.context`](YAKPKG.md#the-package-context): a template, relative to `yak.pkg`,
+[`hooks.context`](YAKPKG.md#the-package-context): a template, relative to `yak.pkg`,
 that answers the context its templates read.
 
 ```yaml
 package:
   name: web
-  context: context.yak
+hooks:
+  context: _context.yak
 ```
 
-Every template in the package, rendered alone, as part of a directory or
-from a remote package, reads as `$$` what the context file renders when it
-is evaluated against the merged `-c` files. Rendering a directory leaves the
-context file out, since it is no output of its own, and rendering it alone
-shows the context the templates would read:
+The context hook reads the merged `-c` files. Its result becomes `$$` for
+the outputs hook and the package's templates, unless an output entry
+supplies its own context. Rendering the context hook alone shows the
+result:
 
 ```console
-$ yak render context.yak -c prod.yaml
+$ yak render _context.yak -c prod.yaml
 ```
 
 The modules of a dependency with a context file of its own read what that
 file renders against their importer's context, as
 [YAKPKG.md](YAKPKG.md#the-package-context) describes.
-`--skip-package-context` evaluates no package's context file, and hands the
-templates and every module they import the merged `-c` files as they are.
+`--skip-package-context` skips every context hook. An outputs hook still
+runs, reading the supplied context as it is, and its entries can still
+pass a context of their own.
 
 ### Where the output goes
 

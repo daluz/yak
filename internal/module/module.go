@@ -126,6 +126,8 @@ type Package struct {
 	// Context is the package's context file as it was written, relative to
 	// the package root, or empty when it has none.
 	Context string
+	// Outputs names the optional template that selects the package's outputs.
+	Outputs string
 	// Dependencies maps a dotted module path onto the location it was
 	// written as.
 	Dependencies map[string]string
@@ -145,12 +147,29 @@ func (p *Package) ContextPath() string {
 	return filepath.Join(p.Root(), filepath.FromSlash(p.Context))
 }
 
+// OutputsPath answers the outputs hook's path, or the empty string.
+func (p *Package) OutputsPath() string {
+	if p.Outputs == "" {
+		return ""
+	}
+	return filepath.Join(p.Root(), filepath.FromSlash(p.Outputs))
+}
+
 // IsContext reports whether path names the package's context file.
 func (p *Package) IsContext(path string) bool {
-	if p.Context == "" {
+	return samePath(path, p.ContextPath())
+}
+
+// IsHook reports whether path names either of the package's hooks.
+func (p *Package) IsHook(path string) bool {
+	return p.IsContext(path) || samePath(path, p.OutputsPath())
+}
+
+func samePath(path, hook string) bool {
+	if hook == "" {
 		return false
 	}
-	want, err := filepath.Abs(p.ContextPath())
+	want, err := filepath.Abs(hook)
 	if err != nil {
 		return false
 	}
@@ -199,6 +218,10 @@ func ParsePackage(path string, src []byte) (*Package, error) {
 			Description string    `yaml:"description"`
 			Context     yaml.Node `yaml:"context"`
 		} `yaml:"package"`
+		Hooks struct {
+			Context yaml.Node `yaml:"context"`
+			Outputs yaml.Node `yaml:"outputs"`
+		} `yaml:"hooks"`
 		Dependencies yaml.Node `yaml:"dependencies"`
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(src))
@@ -212,12 +235,26 @@ func ParsePackage(path string, src []byte) (*Package, error) {
 	if !IsName(doc.Package.Name) {
 		return nil, fmt.Errorf("%s: %q cannot name a package; a package name is an identifier", path, doc.Package.Name)
 	}
-	context, err := contextFile(path, &doc.Package.Context)
+	key, node := "hooks.context", &doc.Hooks.Context
+	if doc.Package.Context.Kind != 0 {
+		if node.Kind != 0 {
+			return nil, fmt.Errorf("%s: give only one of hooks.context and package.context", path)
+		}
+		key, node = "package.context", &doc.Package.Context
+	}
+	context, err := hookFile(path, key, node)
 	if err != nil {
 		return nil, err
 	}
-	pkg := &Package{Path: path, Name: doc.Package.Name, Version: doc.Package.Version, Context: context,
+	outputs, err := hookFile(path, "hooks.outputs", &doc.Hooks.Outputs)
+	if err != nil {
+		return nil, err
+	}
+	pkg := &Package{Path: path, Name: doc.Package.Name, Version: doc.Package.Version, Context: context, Outputs: outputs,
 		Dependencies: map[string]string{}, Versions: map[string]string{}}
+	if outputs != "" && pkg.OutputsPath() == pkg.ContextPath() {
+		return nil, fmt.Errorf("%s: the context and outputs hooks must name different templates", path)
+	}
 	deps := &doc.Dependencies
 	if deps.Kind != 0 && deps.Kind != yaml.SequenceNode {
 		return nil, fmt.Errorf("%s: dependencies must be a list of entries of name, source and version", path)
@@ -299,23 +336,23 @@ func modulePath(key string) error {
 	return nil
 }
 
-// contextFile reads package.context from the yak.pkg at path, which names a
-// template beneath the package root.
-func contextFile(path string, n *yaml.Node) (string, error) {
+// hookFile reads a single template path beneath the package root.
+func hookFile(path, key string, n *yaml.Node) (string, error) {
+	_, kind, _ := strings.Cut(key, ".")
 	switch {
 	case n.Kind == 0:
 		return "", nil
 	case n.Kind == yaml.SequenceNode:
-		return "", fmt.Errorf("%s: package.context names one %s template that answers the context, not a list of context files", path, Ext)
+		return "", fmt.Errorf("%s: %s names one %s template that answers the %s, not a list of %s files", path, key, Ext, kind, kind)
 	case n.Kind != yaml.ScalarNode || n.Tag != "!!str":
-		return "", fmt.Errorf("%s: package.context must name a %s template", path, Ext)
+		return "", fmt.Errorf("%s: %s must name a %s template", path, key, Ext)
 	}
 	c := n.Value
 	if !filepath.IsLocal(filepath.FromSlash(c)) {
-		return "", fmt.Errorf("%s: the context file %q is not a path beneath the package root", path, c)
+		return "", fmt.Errorf("%s: the %s file %q is not a path beneath the package root", path, kind, c)
 	}
 	if !strings.HasSuffix(c, Ext) {
-		return "", fmt.Errorf("%s: the context file %q is not a %s template", path, c, Ext)
+		return "", fmt.Errorf("%s: the %s file %q is not a %s template", path, kind, c, Ext)
 	}
 	return c, nil
 }

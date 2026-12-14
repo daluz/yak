@@ -31,7 +31,10 @@ type TemplateRequest struct {
 	// SkipPackageContext hands the template and every module it imports the
 	// merged context files, evaluating no package's context file.
 	SkipPackageContext bool
-	Out                io.Writer
+	// Entered, when set, has already applied the package context to Context.
+	// Imports still enter their own packages through it.
+	Entered *module.Contexts
+	Out     io.Writer
 	// Options selects the output format and its indentation. The zero
 	// value renders YAML at the default indent.
 	Options render.Options
@@ -62,11 +65,9 @@ func Template(req TemplateRequest) error {
 		return fmt.Errorf("finding the working directory: %w", err)
 	}
 	run := eval.Run{FilePath: name, Workdir: workdir, NonStrict: req.NonStrict, SkipChecks: req.SkipChecks}
-	var contexts *module.Contexts
-	if !req.SkipPackageContext {
-		contexts = module.NewContexts(func(path string, context eval.Value, c *module.Contexts) (eval.Value, error) {
-			return packageContext(path, context, run, c)
-		})
+	contexts := req.Entered
+	if !req.SkipPackageContext && contexts == nil {
+		contexts = NewContexts(req.NonStrict, req.SkipChecks)
 		pkg, err := module.FindPackage(filepath.Dir(name))
 		if err != nil {
 			return err
@@ -80,6 +81,19 @@ func Template(req TemplateRequest) error {
 	return renderWith(run, src, context, req.Out, req.Options, contexts)
 }
 
+// NewContexts shares package contexts between an outputs hook and the
+// templates it selects.
+func NewContexts(nonStrict, skipChecks bool) *module.Contexts {
+	return module.NewContexts(func(path string, context eval.Value, c *module.Contexts) (eval.Value, error) {
+		workdir, err := os.Getwd()
+		if err != nil {
+			return nil, fmt.Errorf("finding the working directory: %w", err)
+		}
+		run := eval.Run{FilePath: path, Workdir: workdir, NonStrict: nonStrict, SkipChecks: skipChecks}
+		return packageContext(path, context, run, c)
+	})
+}
+
 // packageContext evaluates the context file at path against context and
 // answers what it renders, read back as a context file is, so that a
 // template sees plain data whatever the context file computed.
@@ -88,7 +102,6 @@ func packageContext(path string, context eval.Value, run eval.Run, contexts *mod
 	if err != nil {
 		return nil, fmt.Errorf("reading the package context: %w", err)
 	}
-	run.FilePath = path
 	var buf bytes.Buffer
 	if err := renderWith(run, src, context, &buf, render.DefaultOptions(), contexts); err != nil {
 		return nil, err

@@ -77,8 +77,7 @@ func renderSpec(path string, log io.Writer) error {
 	req := renderRequest{format: spec.Format, keepNull: spec.KeepNullDocuments, nonStrict: spec.NonStrict,
 		skipChecks: spec.SkipSchemaChecks, skipCtx: spec.SkipPackageContext}
 	fetch := deps.Options{Log: log, PlainHTTP: spec.PlainHTTP}
-	var all []rendered
-	writers := map[string]string{}
+	batch := newBatch(spec.Output)
 	for i, p := range spec.Packages {
 		dir := p.Source
 		if module.IsRemote(dir) {
@@ -93,19 +92,10 @@ func renderSpec(path string, log io.Writer) error {
 		if err != nil {
 			return err
 		}
-		templates, err := templatesIn(dir)
-		if err != nil {
-			return err
-		}
-		if len(templates) == 0 {
-			return fmt.Errorf("no %s templates beneath %s", module.Ext, dir)
-		}
 		req.context = p.Context
-		out, err := req.renderTree(dir, templates, filepath.Join(spec.Output, pkg.Name), writers)
-		if err != nil {
+		if err := batch.tree(req, dir, pkg.Name); err != nil {
 			return err
 		}
-		all = append(all, out...)
 	}
-	return writeAll(all)
+	return batch.write()
 }

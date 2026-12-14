@@ -948,12 +948,20 @@ oci://ghcr.io/acme/web:1.4.0
 
 ### Rendering a package
 
-A package renders as a [directory](CLI.md#rendering-a-directory): every
+A package renders as a [directory](CLI.md#rendering-a-directory). By default every
 template beneath its root writes one output, at its path beneath the root of
 the output and named for its format, so `deploy/app.toml.yak` writes
 `deploy/app.toml`. Libraries, hidden files and directories, the package's
-context file and its `vendor/` are left out, and nothing else is copied.
-Its dependencies are only imported; they never render with it.
+[hooks](YAKPKG.md#hooks) and its `vendor/` are left out, and nothing else
+is copied. Declaring a dependency does not render it.
+
+When `hooks.outputs` is given, its [plan](YAKPKG.md#the-outputs-plan)
+replaces discovery at the package root. The hook reads the context after
+`hooks.context` and produces one sequence of mappings and `null` items.
+Only the mappings select outputs: a template, a glob of templates, or a
+dependency rendered as a package with its own hooks. Ignoring `null` items
+is a rule of the plan, not of sequences in general. An import or a
+single-template render never consults the plan.
 
 ## Schemas
 

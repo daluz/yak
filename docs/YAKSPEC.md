@@ -76,7 +76,10 @@ With the yakspec above, `web` reads `replicas: 4` and `db` reads `replicas: 2`.
 Each package's templates go beneath a directory of `output` named for the
 package, as its `yak.pkg` names it, laid out as
 [rendering a directory](CLI.md#rendering-a-directory) lays them out under
-`--output-dir`. The yakspec above writes:
+`--output-dir`. A package's [outputs plan](YAKPKG.md#the-outputs-plan)
+selects templates and dependencies beneath that same directory. It reads
+the merged context after the package's context hook, or the merged context
+itself with `skipPackageContext`. The yakspec above writes:
 
 ```text
 build/web/service.yaml

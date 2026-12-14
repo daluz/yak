@@ -942,7 +942,7 @@ func TestRenderGitPackage(t *testing.T) {
 	}
 }
 
-// gitPackage commits the package at repo to a git repository, tags it v1,
+// gitPackage commits the package at repo to a git repository, tags it v1.0.0,
 // and answers the reference that fetches it.
 func gitPackage(t *testing.T, repo string) string {
 	t.Helper()
@@ -953,7 +953,7 @@ func gitPackage(t *testing.T, repo string) string {
 		{"init", "--quiet"},
 		{"add", "-A"},
 		{"commit", "--quiet", "-m", "web"},
-		{"tag", "v1"},
+		{"tag", "v1.0.0"},
 	} {
 		cmd := exec.Command("git", append([]string{"-c", "user.name=yak", "-c", "user.email=yak@example.com",
 			"-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"}, args...)...)
@@ -962,7 +962,7 @@ func gitPackage(t *testing.T, repo string) string {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
-	return "git+file://" + filepath.ToSlash(repo) + "@v1"
+	return "git+file://" + filepath.ToSlash(repo) + "@v1.0.0"
 }
 
 // specPackages writes, beneath dir, the packages web and db that a spec

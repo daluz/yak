@@ -2028,16 +2028,16 @@ highest versions accepted. `yak package build` and
 `yak package push oci://ghcr.io/acme/web` publish a package for others to
 add.
 
-`yak render` given the package directory renders every template in it at
+By default `yak render` given the package directory renders every template in it at
 its path, so `deploy/app.toml.yak` writes `build/deploy/app.toml`, and
-leaves the libraries out. Dependencies are only imported, never rendered:
+leaves the libraries out. Adding a dependency does not render it:
 
 ```console
 $ yak render . --output-dir build
 ```
 
 A package can shape the context its templates read, as a Helm chart carries
-its `values.yaml`. `package.context` names a template that is evaluated
+its `values.yaml`. `hooks.context` names a template that is evaluated
 against the `-c` files, and what it renders is the `$$` of every template in
 the package:
 
@@ -2046,10 +2046,16 @@ the package:
 ```yaml
 package:
   name: web
-  context: context.yak
+hooks:
+  context: _context.yak
+  outputs: _outputs.yak
+dependencies:
+  - name: cache
+    source: ../redis
 ```
 
-`context.yak` is yak like any template, so it can fill in defaults, choose
+By convention the hooks live beside `yak.pkg` and start with `_`. Only the
+paths in `hooks` matter. `_context.yak` can fill in defaults, choose
 them by what the context says, and check the context with a schema once for
 the whole package:
 
@@ -2059,7 +2065,7 @@ the whole package:
 env: prod
 ```
 
-**Template: `context.yak`** <!-- example: package-context template context.yak -->
+**Template: `_context.yak`** <!-- example: package-context template _context.yak -->
 
 ```yaml
 schema* $$ =
@@ -2088,13 +2094,39 @@ env: prod
 ```
 
 The `<<: $$` comes last, so a `-c` file can still set `replicas` itself.
-`yak render context.yak -c prod.yaml` shows the context the templates read,
+`yak render _context.yak -c prod.yaml` shows the context the templates read,
 and `--skip-package-context` renders them with the `-c` files alone.
 
 A dependency's context file works the same way for its own modules. It is
 evaluated against the context of the template that imports it, so `web` can
 import a library with `env: prod` in its `$$`, and the library's context file
 fills in its defaults around that rather than around the `-c` files.
+
+The second hook, `hooks.outputs`, chooses what to render. Here `app.yak`
+always renders, but only production gets a cache:
+
+**Template: `_outputs.yak`** <!-- example: package-context template _outputs.yak -->
+
+```yaml
+- template: "app.yak"
+- if $$.env == "prod" then {dependency: "cache", context: {replicas: $$.replicas}}
+```
+
+`yak render _outputs.yak -c prod.yaml` shows the plan:
+
+**Expected output** <!-- example: package-context output _outputs.yak -->
+
+```yaml
+- template: app.yak
+- dependency: cache
+  context:
+    replicas: 5
+```
+
+Rendering the package writes `app.yaml` and renders Redis beneath `cache/`
+with its own hooks. In staging the second item is `null`, which the plan
+ignores. The plan is the whole list, so use an entry like
+`{glob: "deploy/**/*.yak"}` to include a group of templates.
 
 ## 21. Output formats
 

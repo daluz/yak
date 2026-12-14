@@ -38,17 +38,18 @@ func newRenderCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "render PATH",
 		Short: "Render a template, a directory or a remote package",
-		Long: "Render one .yak template, or every .yak template beneath a directory or\n" +
+		Long: "Render one .yak template, or the templates beneath a directory or\n" +
 			"in a remote package, given as git+https://... or oci://...\n" +
 			"A .yakl library can be imported but not rendered, so rendering a\n" +
 			"directory skips libraries, and rendering one directly is an error.\n\n" +
 			"Context files may be YAML or JSON. They are merged in the order given,\n" +
 			"with later files taking precedence, and are available to the template as\n" +
 			"$context, $ctx or $$. When the template's yak.pkg names a context file as\n" +
-			"package.context, that template is evaluated against them and what it\n" +
+			"hooks.context, that template is evaluated against them and what it\n" +
 			"renders is the context instead, unless --skip-package-context is given.\n" +
 			"A module of a dependency that names one reads what it renders against\n" +
-			"the importer's context. Rendering a directory leaves the context file out.\n\n" +
+			"the importer's context. A package's hooks.outputs selects templates\n" +
+			"and dependencies to render. Neither hook is itself an output.\n\n" +
 			"The output format defaults to YAML. A template named for a format, such\n" +
 			"as app.toml.yak, writes that format; naming an output file with a known\n" +
 			"extension takes precedence over the template's name, and --format over\n" +
@@ -204,6 +205,7 @@ type renderRequest struct {
 	contexts []string
 	// context, when set, is the context itself, and contexts is not read.
 	context    eval.Value
+	entered    *module.Contexts
 	format     string
 	keepNull   bool
 	nonStrict  bool
@@ -225,6 +227,7 @@ func (r renderRequest) render(template string, opts render.Options) ([]byte, err
 		Path:               template,
 		ContextPaths:       r.contexts,
 		Context:            r.context,
+		Entered:            r.entered,
 		SkipPackageContext: r.skipCtx,
 		Out:                &buf,
 		Options:            opts,
@@ -234,9 +237,7 @@ func (r renderRequest) render(template string, opts render.Options) ([]byte, err
 	return buf.Bytes(), err
 }
 
-// renderDir renders every template beneath dir, writing each beside its
-// template, or at the same place beneath outputDir when it is given.
-// Nothing is written until every template has rendered.
+// renderDir renders the directory in place or beneath outputDir.
 func renderDir(dir string, req renderRequest, output string, automatic bool, outputDir string) error {
 	if output != "" {
 		return fmt.Errorf("--output names one file, but the directory %s writes one per template; use --output-dir or --automatic-output", dir)
@@ -244,50 +245,49 @@ func renderDir(dir string, req renderRequest, output string, automatic bool, out
 	if !automatic && outputDir == "" {
 		return fmt.Errorf("the directory %s writes one file per template; give --output-dir or --automatic-output", dir)
 	}
-	templates, err := templatesIn(dir)
-	if err != nil {
-		return err
-	}
-	if len(templates) == 0 {
-		return fmt.Errorf("no %s templates beneath %s", module.Ext, dir)
-	}
 	base := dir
 	if outputDir != "" {
 		base = outputDir
 	}
-	all, err := req.renderTree(dir, templates, base, map[string]string{})
+	batch := newBatch(base)
+	if err := batch.tree(req, dir, ""); err != nil {
+		return err
+	}
+	return batch.write()
+}
+
+// A batch holds every output of a directory or spec until all have rendered.
+type renderBatch struct {
+	root    string
+	writers map[string]string
+	files   []rendered
+	active  map[string]bool
+}
+
+func newBatch(root string) *renderBatch {
+	return &renderBatch{root: root, writers: map[string]string{}, active: map[string]bool{}}
+}
+
+func (b *renderBatch) add(r renderRequest, dir, base, rel, output string) error {
+	template := filepath.Join(dir, rel)
+	opts, err := r.options(template, output)
 	if err != nil {
 		return err
 	}
-	return writeAll(all)
-}
-
-// renderTree renders the templates beneath dir into memory, each at its
-// path beneath base. writers holds the files written so far, by the
-// template that writes each, and two templates writing one file are refused.
-func (r renderRequest) renderTree(dir string, templates []string, base string, writers map[string]string) ([]rendered, error) {
-	var all []rendered
-	for _, template := range templates {
-		opts, err := r.options(template, "")
-		if err != nil {
-			return nil, err
-		}
-		rel, err := filepath.Rel(dir, template)
-		if err != nil {
-			return nil, err
-		}
-		dest := filepath.Join(base, outputName(templateStem(rel), opts.Format))
-		if other, ok := writers[dest]; ok {
-			return nil, fmt.Errorf("%s and %s would both write %s", other, template, dest)
-		}
-		writers[dest] = template
-		out, err := r.render(template, opts)
-		if err != nil {
-			return nil, err
-		}
-		all = append(all, rendered{dest, out})
+	if output == "" {
+		output = outputName(templateStem(rel), opts.Format)
 	}
-	return all, nil
+	dest := filepath.Join(base, output)
+	if other, ok := b.writers[dest]; ok {
+		return fmt.Errorf("%s and %s would both write %s", other, template, filepath.Join(b.root, dest))
+	}
+	b.writers[dest] = template
+	out, err := r.render(template, opts)
+	if err != nil {
+		return err
+	}
+	b.files = append(b.files, rendered{dest, out})
+	return nil
 }
 
 // rendered is the output of one template and the file it goes to.
@@ -296,22 +296,34 @@ type rendered struct {
 	out  []byte
 }
 
-func writeAll(all []rendered) error {
-	for _, r := range all {
-		if err := writeOutput(r.dest, r.out, true); err != nil {
-			return err
+func (b *renderBatch) write() error {
+	if len(b.files) == 0 {
+		return nil
+	}
+	for _, file := range b.files {
+		for dir := filepath.Dir(file.dest); dir != "."; dir = filepath.Dir(dir) {
+			if _, ok := b.writers[dir]; ok {
+				return fmt.Errorf("%s would be both a file and a directory", filepath.Join(b.root, dir))
+			}
+		}
+	}
+	if err := os.MkdirAll(b.root, 0o755); err != nil {
+		return fmt.Errorf("creating output directory: %w", err)
+	}
+	root, err := os.OpenRoot(b.root)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	for _, r := range b.files {
+		if err := root.MkdirAll(filepath.Dir(r.dest), 0o755); err != nil {
+			return fmt.Errorf("creating output directory: %w", err)
+		}
+		if err := root.WriteFile(r.dest, r.out, 0o644); err != nil {
+			return fmt.Errorf("writing output: %w", err)
 		}
 	}
 	return nil
-}
-
-// templatesIn lists the templates beneath dir that a directory renders.
-func templatesIn(dir string) ([]string, error) {
-	templates, err := sourcesIn(dir, module.Ext)
-	if err != nil {
-		return nil, err
-	}
-	return withoutContextFiles(templates)
 }
 
 // renderRemote fetches the remote package ref names, with what it depends
@@ -349,27 +361,21 @@ func fetchRemote(ref, tmp string, fetch deps.Options) (string, error) {
 	return dir, nil
 }
 
-// withoutContextFiles leaves out the templates that are their package's
-// context file, which answers the context rather than an output.
-func withoutContextFiles(templates []string) ([]string, error) {
-	var kept []string
-	for _, t := range templates {
-		pkg, err := module.FindPackage(filepath.Dir(t))
-		if err != nil {
-			return nil, err
-		}
-		if pkg == nil || !pkg.IsContext(t) {
-			kept = append(kept, t)
-		}
-	}
-	return kept, nil
-}
-
 // sourcesIn lists the files beneath dir that end in one of exts, leaving out
 // whatever is hidden and the vendor directory of a package.
 func sourcesIn(dir string, exts ...string) ([]string, error) {
 	var files []string
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+	err := walkSources(dir, func(path string, d fs.DirEntry) error {
+		if !d.IsDir() && slices.ContainsFunc(exts, func(ext string) bool { return strings.HasSuffix(path, ext) }) {
+			files = append(files, path)
+		}
+		return nil
+	})
+	return files, err
+}
+
+func walkSources(dir string, visit func(string, fs.DirEntry) error) error {
+	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -384,12 +390,8 @@ func sourcesIn(dir string, exts ...string) ([]string, error) {
 				return filepath.SkipDir
 			}
 		}
-		if !d.IsDir() && slices.ContainsFunc(exts, func(ext string) bool { return strings.HasSuffix(path, ext) }) {
-			files = append(files, path)
-		}
-		return nil
+		return visit(path, d)
 	})
-	return files, err
 }
 
 // modulesAt answers path, or the templates and libraries beneath it when it is
