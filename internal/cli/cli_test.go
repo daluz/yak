@@ -732,6 +732,63 @@ func TestRenderPackageRendersOnlyItsOwnTemplates(t *testing.T) {
 	}
 }
 
+func TestRenderFlatVendorTree(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "root")
+	const lib = "  - {name: lib, source: git+https://example.com/lib.git, version: ^1.0.0}\n"
+	const manifest = `package: {name: root}
+dependencies:
+  - {name: sub, source: sub}
+  - {name: shared, source: ../shared}
+` + lib
+	write(t, dir, "yak.pkg", manifest+"hooks: {outputs: outputs.yak}\n")
+	write(t, dir, "outputs.yak", "- dependency: \"sub\"\n- dependency: \"shared\"\n")
+	main := write(t, dir, "main.yak", "import {a = sub.app, b = shared.app}\nsub: a.v\nshared: b.v\n")
+	for _, name := range []string{"sub", "../shared"} {
+		write(t, dir, name+"/yak.pkg", "package: {name: app}\nhooks: {outputs: outputs.yak}\ndependencies:\n"+lib)
+		write(t, dir, name+"/outputs.yak", "- template: \"app.yak\"\n- dependency: \"lib\"\n")
+		write(t, dir, name+"/app.yak", "import lib.info\nv: info.v\n")
+	}
+	for name, version := range map[string]string{".": "v1.1.0", "sub": "v1.0.0", "../shared": "v1.2.0"} {
+		lock := "packages:\n  example.com/lib: {source: https://example.com/lib.git, version: " + version + ", commit: " + version + ", hash: h}\n"
+		write(t, dir, name+"/yak.lock", lock)
+		write(t, dir, name+"/vendor/yak.lock", lock)
+		write(t, dir, name+"/vendor/example.com/lib/yak.pkg", "package: {name: lib}\n")
+		write(t, dir, name+"/vendor/example.com/lib/info.yak", "v: \""+version+"\"\n")
+	}
+
+	for _, flags := range [][]string{nil, {"--skip-package-context"}} {
+		got, err := run(t, append([]string{"render", main}, flags...)...)
+		if err != nil || got != "sub: v1.1.0\nshared: v1.2.0\n" {
+			t.Errorf("imports %v: got %q, %v", flags, got, err)
+		}
+		out := t.TempDir()
+		if _, err := run(t, append([]string{"render", dir, "--output-dir", out}, flags...)...); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]string{
+			"sub/app.yaml":         "v: v1.1.0\n",
+			"sub/lib/info.yaml":    "v: v1.1.0\n",
+			"shared/app.yaml":      "v: v1.2.0\n",
+			"shared/lib/info.yaml": "v: v1.2.0\n",
+		}
+		if got := readAll(t, out); !maps.Equal(got, want) {
+			t.Errorf("output plan %v: wrote %v, want %v", flags, got, want)
+		}
+	}
+	got, err := run(t, "render", filepath.Join(dir, "sub", "app.yak"))
+	if err != nil || got != "v: v1.0.0\n" {
+		t.Errorf("direct render: got %q, %v", got, err)
+	}
+	write(t, dir, "yak.pkg", manifest)
+	out := t.TempDir()
+	if _, err := run(t, "render", dir, "--output-dir", out); err != nil {
+		t.Fatal(err)
+	}
+	if got := readAll(t, out)["sub/app.yaml"]; got != "v: v1.1.0\n" {
+		t.Errorf("discovered subpackage: got %q, want the root version", got)
+	}
+}
+
 // contextPackage writes a package whose context file layers defaults.yaml and,
 // for production, prod.yaml beneath the context files the rendering is given.
 func contextPackage(t *testing.T) string {
@@ -865,6 +922,36 @@ func TestRenderEvaluatesTheContextOfADependency(t *testing.T) {
 	want := "info:\n  tier: gold\n  back:\n    web: 1\n    tier: null\ncontext:\n  web: 1\n"
 	if out != want {
 		t.Errorf("stdout = %q, want %q", out, want)
+	}
+}
+
+func TestImportCycleThroughPackagesWithoutContextHooks(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "web/yak.pkg", `package: {name: web}
+dependencies: [{name: mid, source: ../mid}, {name: lib, source: ../lib}]
+`)
+	write(t, dir, "mid/yak.pkg", `package: {name: mid}
+dependencies: [{name: lib, source: ../lib}]
+`)
+	write(t, dir, "lib/yak.pkg", `package: {name: lib}
+hooks: {context: context.yak}
+dependencies: [{name: web, source: ../web}, {name: mid, source: ../mid}]
+`)
+	write(t, dir, "web/names.yakl", "tier: $$.tier\n")
+	write(t, dir, "mid/names.yakl", "tier: $$.tier\n")
+	write(t, dir, "mid/pass.yakl", "import lib.info\nback: info\n")
+	write(t, dir, "lib/context.yak", "tier: \"gold\"\n")
+	write(t, dir, "lib/info.yakl", "import {web = web.names, mid = mid.names}\nweb: web.tier\nmid: mid.tier\n")
+	tmpl := write(t, dir, "web/app.yak", "import {mid.pass, lib.info}\nviaMid: pass.back\ndirect: info\n")
+	ctx := write(t, dir, "tier.yaml", "tier: silver\n")
+
+	got, err := run(t, "render", tmpl, "-c", ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "viaMid:\n  web: silver\n  mid: silver\ndirect:\n  web: silver\n  mid: gold\n"
+	if got != want {
+		t.Errorf("stdout = %q, want %q", got, want)
 	}
 }
 

@@ -10,6 +10,7 @@ schema Pet =
 
 schema Cat =
   <<: Pet
+  name: string if (v) => size(v) >= 1
   indoor: boolean = true
   (string): any
 

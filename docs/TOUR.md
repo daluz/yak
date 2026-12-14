@@ -614,7 +614,8 @@ production:
 ## 9. Comments
 
 Comments are part of the output. One above an entry stays above it, and one
-beside a value stays beside it. A comment that starts with `## ` is a note
+beside a value stays beside it, even after a comma in a flow collection.
+A comment that starts with `## ` is a note
 for whoever edits the template, and is left out:
 
 **Template: `app.yak`** <!-- example: comments template app.yak -->
@@ -744,7 +745,9 @@ error that says so:
 yak: app.yak:2:11: a subtraction needs whitespace on both sides of its "-"
 ```
 
-Comparisons answer booleans. Sequences are ordered item by item, by the first
+Comparisons answer booleans. Comparing an integer with a float keeps the
+integer exact: `9007199254740993 > 9007199254740992.0` is `true`.
+Sequences are ordered item by item, by the first
 items that differ. `in` asks whether a sequence holds an item, a mapping holds
 a key, or a string holds a substring. `and`, `or` and `not` are spelled as
 words. Given a context of
@@ -841,7 +844,8 @@ appended:
 
 Written where a key belongs, `<<` merges into the mapping it is written in,
 like YAML's merge key without the anchor. The merge overrides the entries
-above it, and the entries below it override the merge:
+above it, and the entries below it override the merge. Several merges apply
+from top to bottom, even for nested keys:
 
 **Template: `app.yak`** <!-- example: merge-key template app.yak -->
 
@@ -1789,9 +1793,10 @@ schema Service =
   labels: {(string): string} = {}
   selector:? mapping
 
-web: !Service
-  name: "web"
-  replicas: 3
+web:
+  !Service
+    name: "web"
+    replicas: 3
 api: !Service {name: "api", labels: {team: "platform"}}
 ```
 
@@ -1813,8 +1818,9 @@ api:
   host: api.svc.cluster.local
 ```
 
-The defaults follow the fields that were written. A tag that ends its line
-applies to the block below it, as `web` shows.
+The defaults follow the fields that were written. A tag on its own line
+applies to the indented block below it, as `web` shows. It can also go
+beside the key, as `web: !Service`, or at the start of the document.
 
 ### Open schemas
 
@@ -1978,6 +1984,7 @@ targets:
 
 `svc` holds the service with its default port filled in. A case matches only
 if every field and item fits, so it never picks a case that would fail later.
+It checks a mapping's fields in input order and stops at the first mismatch.
 Without an `else`, a value that no case matches gives `null`.
 
 ## 20. Packages
@@ -2013,6 +2020,9 @@ accepts, `^` of the highest release unless `--version` says otherwise:
 **Package file: `yak.pkg`** <!-- example: package-add package yak.pkg -->
 
 ```yaml
+package:
+  name: web
+  version: 0.1.0
 dependencies:
   - name: lib
     source: git+https://github.com/acme/lib.git

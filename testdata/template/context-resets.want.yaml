@@ -1,0 +1,7 @@
+web:
+  name: frontend
+worker:
+  name: jobs
+shared:
+  region: west
+  env: prod

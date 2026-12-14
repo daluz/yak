@@ -105,6 +105,27 @@ func read(t *testing.T, path string) string {
 	return string(src)
 }
 
+func TestRemoveRefusesInvalidPackageBeforeEditing(t *testing.T) {
+	const header = "package: {name: app}\ndependencies:\n  - "
+	pkg := project(t, header+"{name: lib, source: local}\n")
+	for entry, want := range map[string]string{
+		"{name: lib, source: local}\n---\npackage: {name: other}":                      "more than one document",
+		"{name: lib, source: local}\n---":                                              "more than one document",
+		"{name: lib, name: other, source: local}":                                      "dependencies[0].name is given twice",
+		"{name: lib, source: local, source: other}":                                    "dependencies[0].source is given twice",
+		"{name: lib, source: oci://example.com/lib, version: ^1.0.0, version: ^2.0.0}": "dependencies[0].version is given twice",
+	} {
+		src := header + entry + "\n"
+		write(t, pkg.Root(), map[string]string{module.PkgFile: src})
+		if err := deps.Remove(pkg, "lib", deps.Options{}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("remove from %q: error = %v, want it to contain %q", entry, err, want)
+		}
+		if got := read(t, pkg.Path); got != src {
+			t.Errorf("remove changed %q to %q", src, got)
+		}
+	}
+}
+
 func TestSyncVendorsAndPins(t *testing.T) {
 	lib := repo(t, map[string]string{"yak.pkg": "package:\n  name: lib\n", "labels.yakl": "team:: \"a\"\n"})
 	v11 := commit(t, lib, map[string]string{"labels.yakl": "team:: \"b\"\n"})
@@ -286,6 +307,51 @@ func TestSyncPicksAVersionEveryDependentAccepts(t *testing.T) {
 	}
 	if got := read(t, filepath.Join(pkg.Root(), "vendor", filepath.FromSlash(key(util)), "version.yak")); got != "v: v1.1.0\n" {
 		t.Errorf("vendored util holds %q, want v1.1.0, the highest both accept", got)
+	}
+}
+
+func TestSyncDropsRequirementsOfDiscardedVersions(t *testing.T) {
+	b := versions(t, "v1.1.0", "v2.0.0")
+	for _, tc := range []struct{ name, spec, direct, want string }{
+		{"different major", "^2.0.0", "", "v2.0.0"},
+		{"wider range", "^1.0.0", "", "v1.1.0"},
+		{"also direct", "^1.0.0", dep("b", source(b, ""), "^1.0.0"), "v1.1.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := func(spec string) map[string]string {
+				return map[string]string{"yak.pkg": "package: {name: a}\ndependencies:\n" + dep("b", source(b, ""), spec)}
+			}
+			a := repo(t, manifest(tc.spec))
+			commit(t, a, manifest("~1.0.0"))
+			git(t, a, "tag", "v1.1.0")
+			z := repo(t, map[string]string{"yak.pkg": "package: {name: z}\ndependencies:\n" + dep("a", source(a, ""), "~1.0.0")})
+			for _, alias := range []string{"a", "zz"} {
+				pkg := project(t, "package: {name: app}\ndependencies:\n"+
+					dep(alias, source(a, ""), "^1.0.0")+dep("z", source(z, ""), "^1.0.0")+tc.direct)
+				if err := deps.Sync(pkg, deps.Options{}); err != nil {
+					t.Fatalf("alias %s: %v", alias, err)
+				}
+				lock, err := module.ReadLock(filepath.Join(pkg.Root(), module.LockFile))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for dir, want := range map[string]string{a: "v1.0.0", z: "v1.0.0", b: tc.want} {
+					if got := lock[key(dir)].Version; got != want {
+						t.Errorf("alias %s: %s pinned at %s, want %s", alias, dir, got, want)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestSyncStopsWhenVersionsOscillate(t *testing.T) {
+	lib := versions(t)
+	commit(t, lib, map[string]string{"yak.pkg": "package: {name: util}\ndependencies:\n" + dep("self", source(lib, ""), "~1.0.0")})
+	git(t, lib, "tag", "v1.1.0")
+	pkg := project(t, "package: {name: app}\ndependencies:\n"+dep("lib", source(lib, ""), "^1.0.0"))
+	if err := deps.Sync(pkg, deps.Options{}); err == nil || !strings.Contains(err.Error(), "do not converge") {
+		t.Errorf("sync = %v, want conflicting version choices", err)
 	}
 }
 

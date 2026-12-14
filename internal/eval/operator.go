@@ -258,7 +258,7 @@ func MergeWith(x, y *Object, deep, appendSeqs bool) (*Object, error) {
 	}
 	for _, f := range y.fields {
 		if prev, held := o.Lookup(f.Name); held {
-			value, err := combined(prev, f, deep, appendSeqs)
+			value, err := combined(prev.Value, f.Value, deep, appendSeqs)
 			if err != nil {
 				return nil, err
 			}
@@ -281,27 +281,27 @@ func MergeWith(x, y *Object, deep, appendSeqs bool) (*Object, error) {
 // Telling a mapping or a sequence from anything else means resolving the
 // value, which is why a key held by both sides is evaluated where the merge
 // is written rather than where the merged mapping is read.
-func combined(old, new *Field, deep, appendSeqs bool) (*Thunk, error) {
+func combined(old, new *Thunk, deep, appendSeqs bool) (*Thunk, error) {
 	if !deep && !appendSeqs {
-		return new.Value, nil
+		return new, nil
 	}
-	prev, err := old.Value.Value()
+	prev, err := old.Value()
 	if err != nil {
 		return nil, err
 	}
 	switch prev.(type) {
 	case *Object:
 		if !deep {
-			return new.Value, nil
+			return new, nil
 		}
 	case *Array:
 		if !appendSeqs {
-			return new.Value, nil
+			return new, nil
 		}
 	default:
-		return new.Value, nil
+		return new, nil
 	}
-	next, err := new.Value.Value()
+	next, err := new.Value()
 	if err != nil {
 		return nil, err
 	}
@@ -319,7 +319,7 @@ func combined(old, new *Field, deep, appendSeqs bool) (*Thunk, error) {
 			return Done(concat(a, b)), nil
 		}
 	}
-	return new.Value, nil
+	return new, nil
 }
 
 // Equal compares two values for "==", and fails where it would. Values of
@@ -358,29 +358,42 @@ func Compare(x, y Value) (int, error) {
 			return compareArrays(a, b)
 		}
 	}
-	if a, ok := x.(Int); ok {
-		if b, ok := y.(Int); ok {
+	switch a := x.(type) {
+	case Int:
+		switch b := y.(type) {
+		case Int:
+			return cmp.Compare(a, b), nil
+		case Float:
+			return compareIntFloat(a, b), nil
+		}
+	case Float:
+		switch b := y.(type) {
+		case Int:
+			return -compareIntFloat(b, a), nil
+		case Float:
 			return cmp.Compare(a, b), nil
 		}
-	}
-	if a, ok := x.(String); ok {
+	case String:
 		if b, ok := y.(String); ok {
 			return strings.Compare(string(a), string(b)), nil
 		}
 	}
-	a, aok := numeric(x)
-	b, bok := numeric(y)
-	if aok && bok {
-		switch {
-		case a < b:
-			return -1, nil
-		case a > b:
-			return 1, nil
-		default:
-			return 0, nil
-		}
-	}
 	return 0, fmt.Errorf("cannot compare %s with %s", x.TypeName(), y.TypeName())
+}
+
+// Only convert i to a float once it is known to equal f's integer part,
+// which is exactly representable even above 2^53.
+func compareIntFloat(i Int, f Float) int {
+	if f >= 1<<63 {
+		return -1
+	}
+	if f < -1<<63 {
+		return 1
+	}
+	if c := cmp.Compare(i, Int(f)); c != 0 {
+		return c
+	}
+	return cmp.Compare(Float(i), f)
 }
 
 func compareArrays(a, b *Array) (int, error) {

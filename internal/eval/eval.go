@@ -48,14 +48,9 @@ type Session struct {
 	// depth counts the function calls and the schema references being
 	// evaluated, which bounds a recursion that never ends.
 	depth int
-	// choosing counts the unions picking an alternative, which they do by
-	// checking even when the run skips checks.
-	choosing int
+	// trial tracks reads of fresh mappings as unions try their alternatives.
+	trial *unionTrial
 }
-
-// skipping reports whether a check should let any value through, filling in
-// defaults alone.
-func (s *Session) skipping() bool { return s.run.SkipChecks && s.choosing == 0 }
 
 // Modules supplies the modules a document can reach: the root module, whose
 // built-ins are bare names, and every module an import names.
@@ -120,9 +115,6 @@ func (r *regions) at(pos token.Pos) *Env {
 	}
 	return r.envs[j]
 }
-
-// last returns the environment below every binding of the block.
-func (r *regions) last() *Env { return r.envs[len(r.envs)-1] }
 
 // before reports whether a is written above b, or to its left on one line.
 func before(a, b token.Pos) bool {
@@ -463,12 +455,13 @@ func evalMapping(node *ast.Mapping, env *Env) (Value, error) {
 	// wrote. Each one folds in at the position it was written at, which is
 	// the number of entries above it plus whatever earlier merges added.
 	written, added := 0, 0
+	prefixes := make(map[*Field]mergePrefix)
 	for _, e := range node.Entries {
 		if !e.Merge {
 			written++
 			continue
 		}
-		n, err := applyMerge(obj, written+added, e, binds.at(e.KeyPos))
+		n, err := applyMerge(obj, written+added, e, binds.at(e.KeyPos), prefixes)
 		if err != nil {
 			return nil, err
 		}
@@ -480,12 +473,18 @@ func evalMapping(node *ast.Mapping, env *Env) (Value, error) {
 	return obj, nil
 }
 
+// Keep a later explicit value separate from the merges above it. A later
+// merge must override the previous merge, not the explicit value.
+type mergePrefix struct {
+	merged, explicit *Thunk
+}
+
 // applyMerge folds the mapping a "<<" entry names into the one being built,
 // at the position "at" the entry was written at. What the merge brings in
 // overrides the entries above it and is overridden by the ones below, so a
 // mapping reads top to bottom however its entries got there. It answers how
 // many entries the merge added.
-func applyMerge(o *Object, at int, e *ast.Entry, env *Env) (int, error) {
+func applyMerge(o *Object, at int, e *ast.Entry, env *Env, prefixes map[*Field]mergePrefix) (int, error) {
 	v, err := evalNode(e.Value, env)
 	if err != nil {
 		return 0, err
@@ -515,20 +514,28 @@ func applyMerge(o *Object, at int, e *ast.Entry, env *Env) (int, error) {
 			// The merge overrides an entry written above it. That entry
 			// keeps the place and the comments it was written with; the
 			// merge decides its value and whether it is hidden.
-			value, err := combined(o.fields[q], f, true, false)
+			value, err := combined(o.fields[q].Value, f.Value, true, false)
 			if err != nil {
 				return 0, err
 			}
 			target = o.fields[q]
 			target.Value, target.Hidden, target.HideNull = value, f.Hidden || e.Hidden, f.HideNull
 		default:
-			// The entry below was written after the merge, so it wins,
-			// and keeps everything it says about itself.
-			value, err := combined(f, o.fields[q], true, false)
+			target = o.fields[q]
+			prefix, seen := prefixes[target]
+			if !seen {
+				prefix = mergePrefix{merged: f.Value, explicit: target.Value}
+			} else {
+				prefix.merged, err = combined(prefix.merged, f.Value, true, false)
+				if err != nil {
+					return 0, err
+				}
+			}
+			prefixes[target] = prefix
+			value, err := combined(prefix.merged, prefix.explicit, true, false)
 			if err != nil {
 				return 0, err
 			}
-			target = o.fields[q]
 			target.Value = value
 		}
 		if !placed {
@@ -714,8 +721,7 @@ func evalSelf(node *ast.Self, env *Env) (Value, error) {
 	return env.self[node.Up], nil
 }
 
-// evalLet evaluates a body that is not a mapping. The body sits below every
-// binding of the block, so it reads the last of each.
+// The body of a "---:" section can sit between bindings.
 func evalLet(node *ast.Let, env *Env) (Value, error) {
 	binds := env.pushBindings(node.Binds)
 	root := env.atRoot()
@@ -724,13 +730,14 @@ func evalLet(node *ast.Let, env *Env) (Value, error) {
 			return nil, err
 		}
 	}
-	v, err := evalNode(node.Body, binds.last())
+	body := binds.at(node.Body.Pos())
+	v, err := evalNode(node.Body, body)
 	if err != nil {
 		return nil, err
 	}
 	if s := binds.schemas[ast.SchemaRoot]; root && s != nil {
 		if env.doc.spread {
-			return applyEach(s, v, binds.last()), nil
+			return applyEach(s, v, body), nil
 		}
 		_, fresh := node.Body.(*ast.Mapping)
 		return s.apply(v, node.Body.Pos(), fresh)

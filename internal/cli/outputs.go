@@ -31,7 +31,21 @@ func (b *renderBatch) discover(r renderRequest, dir, base string) (bool, error) 
 	if err != nil {
 		return false, err
 	}
+	if pkg != nil {
+		b.sources = append(b.sources, pkg.ContextPath(), pkg.OutputsPath())
+	}
 	atRoot := pkg != nil && pkg.Root() == dir
+	if atRoot {
+		parent := r.entered
+		if r.skipCtx {
+			r.entered = module.NewContexts(nil)
+		} else {
+			r.entered = engine.NewContexts(r.nonStrict, r.skipChecks)
+		}
+		if err := r.entered.BindPackage(parent, pkg); err != nil {
+			return false, err
+		}
+	}
 	planned := atRoot && pkg.Outputs != ""
 	if planned {
 		key, err := filepath.Abs(dir)
@@ -78,6 +92,7 @@ func (b *renderBatch) discover(r renderRequest, dir, base string) (bool, error) 
 		if pkg != nil && pkg.IsHook(file) {
 			return nil
 		}
+		b.sources = append(b.sources, file)
 		templates = append(templates, rel)
 		return nil
 	})
@@ -108,10 +123,7 @@ func (r *renderRequest) enter(pkg *module.Package) error {
 			return err
 		}
 	}
-	if !r.skipCtx {
-		r.entered = engine.NewContexts(r.nonStrict, r.skipChecks)
-		r.context, err = r.entered.Enter(pkg, r.context)
-	}
+	r.context, err = r.entered.Enter(pkg, r.context)
 	return err
 }
 

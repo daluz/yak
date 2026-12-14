@@ -31,11 +31,7 @@ func Load(paths []string) (eval.Value, error) {
 		if err != nil {
 			return nil, fmt.Errorf("reading context file: %w", err)
 		}
-		o, err := Decode(path, data)
-		if err != nil {
-			return nil, err
-		}
-		if merged, err = eval.Merge(merged, o); err != nil {
+		if merged, err = decodeInto(merged, path, data); err != nil {
 			return nil, err
 		}
 	}
@@ -46,14 +42,19 @@ func Load(paths []string) (eval.Value, error) {
 // yak, so anchors and unquoted strings are allowed in them. A .json name is
 // read by the JSON parser, which accepts the whole of JSON including escapes
 // such as \/ that YAML rejects; any other name is read as YAML, which accepts
-// most JSON too. A file holds a mapping, or nothing, which reads as an empty
-// one.
+// most JSON too. An empty file reads as an empty mapping.
 func Decode(name string, data []byte) (*eval.Object, error) {
+	return decodeInto(eval.NewObject(), name, data)
+}
+
+// Merge one document at a time: a scalar can replace a mapping before a
+// later document in the same file starts a new one.
+func decodeInto(merged *eval.Object, name string, data []byte) (*eval.Object, error) {
 	src := source{name: name, what: "context file " + name, data: data}
 	if strings.EqualFold(filepath.Ext(name), extJSON) {
-		return decodeJSON(src)
+		return decodeJSON(src, merged)
 	}
-	return decodeYAML(src)
+	return decodeYAML(src, merged)
 }
 
 // source is what a decoder reads. name prefixes a position within data, and
@@ -106,9 +107,8 @@ func ValueJSON(name string, data []byte) (eval.Value, error) {
 
 // decodeYAML reads a YAML stream. Every document must hold a mapping, and the
 // documents are merged in order so a stream behaves like separate files.
-func decodeYAML(src source) (*eval.Object, error) {
+func decodeYAML(src source, merged *eval.Object) (*eval.Object, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(src.data))
-	merged := eval.NewObject()
 	for {
 		var doc yaml.Node
 		err := dec.Decode(&doc)
@@ -135,10 +135,9 @@ func decodeYAML(src source) (*eval.Object, error) {
 // decodeJSON reads a JSON file. Like the YAML path it accepts more than one
 // top-level value, merging them in order, and it keeps object keys in the
 // order they appear so the rendered output follows the source.
-func decodeJSON(src source) (*eval.Object, error) {
+func decodeJSON(src source, merged *eval.Object) (*eval.Object, error) {
 	dec := json.NewDecoder(bytes.NewReader(src.data))
 	dec.UseNumber()
-	merged := eval.NewObject()
 	for {
 		tok, err := dec.Token()
 		if errors.Is(err, io.EOF) {
@@ -346,10 +345,9 @@ func convert(n *yaml.Node, src source, active map[*yaml.Node]bool) (eval.Value, 
 				if !ok {
 					return nil, fmt.Errorf("%s:%d:%d: YAML merge needs a mapping or a sequence of mappings", src.name, node.Line, node.Column)
 				}
-				for _, name := range mapping.Names() {
-					if _, exists := obj.Lookup(name); !exists {
-						field, _ := mapping.Lookup(name)
-						obj.Set(name, false, field.Value)
+				for _, field := range mapping.Fields() {
+					if _, exists := obj.Lookup(field.Name); !exists {
+						obj.Set(field.Name, false, field.Value)
 					}
 				}
 			}

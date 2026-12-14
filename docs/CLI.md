@@ -83,8 +83,9 @@ $ yak render deploy -O
 ```
 
 Two templates that would write the same file, such as `app.yak` and
-`app.yaml.yak`, are an error. Nothing is written unless every template
-renders.
+`app.yaml.yak`, are an error. A destination that would overwrite a discovered
+template or a declared hook is also an error. These checks and all rendering
+finish before any output is written.
 
 Discovery leaves out declared [hooks](YAKPKG.md#hooks). It visits nested
 packages, each with its own hooks and the original inputs. At a package
@@ -148,9 +149,10 @@ unquoted strings, and nothing in them interpolates. Cyclic aliases are an
 error. An unquoted `<<` merges a mapping or a sequence of mappings shallowly:
 explicit entries always win, and earlier mappings in a merge sequence win
 over later ones. Explicit keys retain their order, followed by inherited
-keys in merge order. A quoted `"<<"` is an ordinary key. Each context file
-must hold a mapping at the top level. Several YAML documents, or several JSON values, in one file
-merge in order as separate files do.
+keys in merge order. A quoted `"<<"` is an ordinary key. Each YAML document
+or JSON value must hold a mapping at the top level. They merge in order
+across file boundaries. For example, `app: null` replaces an earlier `app`
+mapping, so a subsequent `app: {name: worker}` contains only `name`.
 
 A `.json` file is read by the JSON parser, which accepts all of JSON,
 including escapes such as `\/` that YAML rejects. Any other file is read as
@@ -274,7 +276,8 @@ $ yak fmt [-l] [-w] [--type-names keep|short|long] [FILE.yak|FILE.yakl|DIR|-]...
 
 Formats each template and library and writes the result to standard output.
 A directory formats every `.yak` template and `.yakl` library beneath it,
-skipping what `yak render` skips. With no argument, or `-`, it reads
+including hooks and templates outside the outputs plan. It skips hidden
+paths and each package's `vendor/` directory. With no argument, or `-`, it reads
 standard input, which `-w` cannot rewrite. `-l` and `-w` may be given
 together, as `gofmt` takes them:
 
@@ -291,7 +294,8 @@ line break stays where it was written:
   the column of its key stays there.
 - The lines after the first of a string that spans lines, and the body of a
   block scalar, start one level deeper than the block holding them; a body
-  whose header gives its indentation, as `|2` does, moves with its header.
+  whose header gives its indentation, as `|2` does, moves with its parent
+  key or sequence indicator.
 - A comma, a separator (`:`, `::`, `:?`) and the `-` of a sequence item are
   followed by one space, with none before. Binary operators, `=` and `=>` take
   one space on each side. Brackets and parentheses hold no space inside them;
@@ -422,9 +426,11 @@ packages beneath the root that it depends on are followed too. A package
 with the pinned content is not fetched at all, so `sync` needs no network
 when nothing changed. A repository that `yak.lock` does not pin yet, or pins
 at a version some dependency on it does not accept, is fetched at the tag of
-its highest version that every dependency on it accepts; when none does,
-`sync` names the versions each asks for. What `sync` vendors must match the
-hash `yak.lock` records.
+its highest version that every dependency on it accepts. If `sync` changes
+a package's version, only the new version's dependencies count. When no
+version fits, `sync` names the versions each dependency asks for. If the
+choices keep cycling, `sync` reports an error. What `sync` vendors must
+match the hash `yak.lock` records.
 
 `--update` resolves versions again, for the dependencies it names or, naming
 none, for every one: after `yak sync --update lib`, `lib` moves to its
@@ -475,8 +481,8 @@ and the tags it writes, without rendering it or reading a context. Every
 schema a type or a tag names has to be in scope, a module's included, and
 every `<<` in a mapping type has to merge a mapping type without coming back
 to itself. A schema is checked whether or not anything uses it. A directory
-checks every `.yak` template and `.yakl` library beneath it, skipping what
-`yak render` skips. Values are not checked, since that needs rendering:
+checks the same templates and libraries as [`yak fmt`](#yak-fmt), including
+hooks. Values are not checked, since that needs rendering:
 
 ```console
 $ yak schema check .
@@ -556,7 +562,7 @@ The OpenAPI schema of each version translates as follows:
 | `default` | The field's default, which also makes it optional. |
 | `enum` | A union of the values. |
 | `nullable` | `\| null`. |
-| `additionalProperties` | A `(string): V` member, or `(string): any` for `true`. |
+| `additionalProperties` | A `(string): V` member, or `(string): any` for `true`. A CRD object is closed by default. |
 | `x-kubernetes-preserve-unknown-fields` | `mapping` for an object with no properties, and a `(string): any` member for one with them. |
 | `x-kubernetes-int-or-string` | `integer \| string`. |
 | `x-kubernetes-embedded-resource` | Optional `apiVersion`, `kind` and `metadata` fields. |
@@ -632,8 +638,10 @@ keywords included, with these differences:
 Since yak's types are not written in parentheses, a check of one `anyOf`
 alternative is kept only when no other alternative takes a value of the same
 type, and an `anyOf` or `oneOf` beside a type of its own is a constraint
-rather than a type, and is left out with a warning. A field that `allOf`
-requires is looked up in the properties of the schemas it merges, and left
+rather than a type, and is left out with a warning. Redeclaring a property
+does not cancel a `required` constraint inherited through an `allOf` reference.
+A field required without a declaration is looked up in the properties of
+the schemas `allOf` merges, and left
 out with a warning when none declares it. The keys a merged schema takes are
 taken, so `additionalProperties: false` beside an `allOf` that merges one is
 left out with a warning.

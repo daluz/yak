@@ -105,8 +105,9 @@ metadata:
 ```
 
 `---:` is written at column 1 and once in its section, which holds nothing
-else but [statements](#statements); they cover the value wherever they are
-written. Other documents go in sections of their own, before or after it.
+else but [statements](#statements). The value follows the usual [scope](#scope)
+rules: a name may be declared below it, but rebinding that name below it
+does not change the value. Other documents go in sections of their own.
 The value must be a sequence. A `null` item is dropped as a
 [null document](#output) is, and an item that is a sequence is one document
 holding it, so `---: [ports]` writes the list `ports` as a single document.
@@ -204,7 +205,8 @@ A doubled quote is not an escape: `'it''s'` is an error that says to write
 
 Any other backslash sequence, such as `\d`, is an error. Block scalars have no
 escapes, and accept the chomping and indentation indicators `|-`, `|+` and
-`|2`.
+`|2`. In `- text: |`, the body must be indented past `text`. A key
+aligned with `text` starts another entry, even when the scalar is empty.
 
 ### Interpolation
 
@@ -348,8 +350,8 @@ rules. `limits` is a mapping on both sides, so `memory` comes from the entry
 and `cpu` from the merge.
 
 A key the merge brings in takes the position of the `<<`, and a key already
-there keeps its own. A mapping may hold several `<<`, and a later one
-overrides an earlier one.
+there keeps its own. Several `<<` merge in order, even when an explicit
+entry below them overrides part of the merged mapping.
 
 The entry modifiers apply to the merge itself. `<<::` hides everything it
 brings in from the output but not from references, and `<<:?` merges nothing
@@ -837,8 +839,8 @@ context, and the module reads what it renders. Each importer can so hand a
 dependency a context of its own, and a module that two importers hand
 different contexts is evaluated once for each. An import that comes back
 into a package through a cycle of imports reads the context the package had
-when the cycle entered it, and importing a package while its own context file
-is being evaluated is an error.
+when the cycle entered it, even if that package has no context file.
+Importing a package while its own context file is being evaluated is an error.
 
 ### Resolution
 
@@ -1123,11 +1125,15 @@ schema* LooseService =
 
 `!Name value` checks `value` against the schema `Name`, and `!module.Name`
 against one that an imported module declares. A tag goes wherever a value
-does, and one that ends its line applies to the block below it:
+does. In block form, a tag that ends its line applies to the block below it.
+It may stand on its own line above an indented value, including at the root:
 
 ```yaml
 web: !Service
   name: "web"
+worker:
+  !Service
+    name: "worker"
 api: !Service {name: "api", replicas: 3}
 ports: [!Port {name: "http", number: 80}]
 ```
@@ -1200,11 +1206,13 @@ reaches the output is always checked, while a binding that nothing reads is
 never checked. Two tagged mappings may therefore read each other's fields.
 
 A union picks the first alternative that the value's shape matches, even if
-one of its fields fails later.
+one of its fields fails later. Only the chosen alternative supplies defaults.
 
 `yak render --skip-schema-checks` lets every value through, so a schema only
 fills in defaults; a union still picks its alternative as above, and a value
-that fits none is left as it is. [CLI.md](CLI.md#yak-schema-check) describes
+that fits none is left as it is. Selecting an alternative or a `match` case
+does not turn checks back on for unrelated tags read in the process.
+[CLI.md](CLI.md#yak-schema-check) describes
 the commands that check schemas without rendering and import them.
 
 ### Schemas in modules
@@ -1373,9 +1381,11 @@ Written where a key belongs, `<<` is [the merge key](#the-merge-key).
 | `x > y` / `x >= y` | Ordering the other way. |
 
 Equality compares two scalars. Values of different types are never equal,
-except that integers and floats compare as numbers, so `1 == 1.0`. Comparing
-mappings, sequences or functions is an error. Ordering works on two numbers, two
-strings or two sequences; anything else is an error naming both types. Two
+except that integers and floats compare as numbers, so `1 == 1.0`. Equality
+and ordering compare the stored values without rounding an integer to a
+float first. Comparing mappings, sequences or functions for equality is an
+error. Ordering works on two numbers, two strings or two sequences; anything
+else is an error naming both types. Two
 sequences are ordered by their first items that differ, which must themselves
 be ordered, and the items after those are not evaluated, so
 `[1, "a"] < [2, 3]` is `true`. When one sequence runs out first, it is the
@@ -1513,7 +1523,10 @@ and a tuple whose items bind names cannot be one alternative of a union.
 A case matches only if the whole value fits its type: every field and item
 that the type checks is checked when the case is tried, rather than when it is
 read as a [tag](#when-values-are-checked) leaves it, so `{port: "http"}` passes
-over `case {port: int}` to the next case. A mapping type written in a case
+over `case {port: int}` to the next case. After checking the shape of a
+mapping, a case checks field values in the order they appear in the input,
+then any added defaults in declaration order. A mismatch stops the case.
+A mapping type written in a case
 accepts the keys it does not declare, as an [open schema](#open-schemas)
 does; a schema it names keeps its own rules. `yak render --skip-schema-checks`
 does not change which case is taken.
@@ -1605,7 +1618,8 @@ selector:? $$?.selector
 
 A comment runs from `#` to the end of the line, as in YAML, and is carried
 into the output. One above an entry stays above it, and one after a value
-stays beside it:
+stays beside it. In a flow collection, a comment on the same line after a
+comma belongs to the preceding entry or item:
 
 ```yaml
 # The public face of the service.
@@ -1710,7 +1724,8 @@ the most.
 stream      := document ("---" document)* "..."?
 document    := node | statement+ | statement* documents statement*
 documents   := "---:" value                       -- at column 1
-node        := statement* (blockMapping | blockSequence | value)
+node        := statement* (blockMapping | blockSequence | blockTag | value)
+blockTag    := "!" schemaName node                -- node indented on the next line
 blockMapping:= (statement | key sep value)+       -- aligned on one column
 blockSequence := ("-" node)+                      -- aligned on one column
 sep         := ":" | "::" | ":?"

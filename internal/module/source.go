@@ -18,14 +18,36 @@ func IsRemote(target string) bool {
 	return strings.Contains(target, "://")
 }
 
-// vendored finds the repository key names in the vendor directory of root
-// or of a directory above it, which is where a package vendored by another
-// finds the packages that other one vendored beside it. It answers that
-// vendor directory and the repository's directory in it.
-func vendored(root, key string) (string, string, bool) {
-	dir, err := filepath.Abs(root)
+// A rendering shares one flat vendor tree with every package beneath its
+// root. A local dependency outside that tree starts one of its own.
+type vendorRoots []string
+
+func (roots *vendorRoots) bind(p *Package) error {
+	dir, err := filepath.Abs(p.Root())
 	if err != nil {
-		return "", "", false
+		return err
+	}
+	for _, root := range *roots {
+		if rel, err := filepath.Rel(root, dir); err == nil && filepath.IsLocal(rel) {
+			p.vendorRoot = root
+			return nil
+		}
+	}
+	*roots = append(*roots, dir)
+	p.vendorRoot = dir
+	return nil
+}
+
+// vendored looks up key in the rendering's vendor tree. Only a standalone
+// lookup, without an entry point, searches the enclosing directories.
+func (p *Package) vendored(key string) (string, string, bool) {
+	dir := p.vendorRoot
+	if dir == "" {
+		var err error
+		dir, err = filepath.Abs(p.Root())
+		if err != nil {
+			return "", "", false
+		}
 	}
 	for {
 		vendor := filepath.Join(dir, VendorDir)
@@ -34,7 +56,7 @@ func vendored(root, key string) (string, string, bool) {
 			return vendor, v, true
 		}
 		parent := filepath.Dir(dir)
-		if parent == dir {
+		if p.vendorRoot != "" || parent == dir {
 			return "", "", false
 		}
 		dir = parent

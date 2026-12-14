@@ -291,7 +291,7 @@ func (l *lexer) scanBlockScalar(start token.Pos, raw bool) error {
 	if !l.block {
 		return l.errorf(start, "block scalars are not allowed here")
 	}
-	headerIndent := l.lineIndent()
+	parentIndent := l.parentIndent(start, l.lineIndent())
 	l.advance()
 
 	chomp := byte(0)
@@ -330,7 +330,7 @@ func (l *lexer) scanBlockScalar(start token.Pos, raw bool) error {
 
 	contentIndent := -1
 	if explicit > 0 {
-		contentIndent = l.parentIndent(start, headerIndent) + explicit
+		contentIndent = parentIndent + explicit
 	}
 	var lines []blockLine
 	for !l.eof() {
@@ -339,7 +339,7 @@ func (l *lexer) scanBlockScalar(start token.Pos, raw bool) error {
 		if !bl.blank {
 			if contentIndent < 0 {
 				contentIndent = bl.indent
-				if contentIndent <= headerIndent {
+				if contentIndent <= parentIndent {
 					l.off, l.line, l.col, l.bol = offSave, lineSave, colSave, bolSave
 					break
 				}
@@ -415,10 +415,8 @@ func (l *lexer) readBlockLine() (blockLine, token.Pos) {
 	}, end
 }
 
-// parentIndent answers the indentation an indentation indicator counts
-// from: the column of the node that holds the block scalar starting at
-// start, past the "-" indicators its line begins with, or the indentation of
-// that line when nothing else is on it.
+// parentIndent answers the indentation of the node holding the scalar:
+// past any leading "-" indicators, or the line's indentation for a bare item.
 func (l *lexer) parentIndent(start token.Pos, indent int) int {
 	for i := len(l.toks) - 1; i >= 0 && l.toks[i].Pos.Line == start.Line; i-- {
 		if l.toks[i].Kind != token.Dash {

@@ -71,6 +71,8 @@ type Loader struct {
 	// Contexts, when set, evaluates the context files of the packages an
 	// import enters. Without it, every module reads its importer's context.
 	Contexts *Contexts
+	// roots tracks vendor trees when context hooks are skipped.
+	roots vendorRoots
 }
 
 type loadKey struct {
@@ -108,7 +110,11 @@ func (l *Loader) Import(s *eval.Session, node *ast.Import, context eval.Value) (
 		return l.load(s, node, name, file, context)
 	}
 	if node.Path[0] != Std {
-		file, err := Resolve(node.Pos().File, node.Path)
+		roots := &l.roots
+		if l.Contexts != nil {
+			roots = &l.Contexts.roots
+		}
+		file, err := resolve(node.Pos().File, node.Path, roots)
 		if err != nil {
 			return nil, eval.Errorf(node.Pos(), "%s", err.Error())
 		}
@@ -141,7 +147,7 @@ func (l *Loader) load(s *eval.Session, node *ast.Import, name, file string, cont
 	if err != nil {
 		return nil, eval.Errorf(node.Pos(), "%s", err.Error())
 	}
-	if l.Contexts != nil {
+	if l.Contexts != nil && l.Contexts.eval != nil {
 		if context, err = l.Contexts.forImport(node.Pos().File, file, context); err != nil {
 			if _, ok := err.(*eval.Error); ok {
 				return nil, err

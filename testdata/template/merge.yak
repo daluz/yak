@@ -35,6 +35,12 @@ entry:
   limits:
     memory: 512
 
+ordered:
+  <<: {a: {priority: 1, first: true}, b: {old: 1}}
+  <<: {a: {priority: 2}, b: 0}
+  a: {other: 3}
+  b: {new: 2}
+
 # "::" hides everything the merge brings in, which leaves it readable by a
 # reference and out of the output.
 hidden:

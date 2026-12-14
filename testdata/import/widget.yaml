@@ -107,6 +107,9 @@ spec:
                   x-kubernetes-preserve-unknown-fields: true
                 empty:
                   type: object
+                open:
+                  type: object
+                  additionalProperties: true
                 my-field:
                   type: boolean
                 if:

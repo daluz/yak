@@ -18,6 +18,12 @@ scripts:
     shell: "sh"
   - |
     echo "item"
+  - run: |2
+      echo ok
+  - run: r|2-
+        echo raw
+  - |2
+    echo item
   - "a string
     that spans lines"
 banner:

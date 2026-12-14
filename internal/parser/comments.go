@@ -26,14 +26,12 @@ func newCommentSet(comments []token.Comment) *commentSet {
 	return &commentSet{all: comments, claimed: make([]bool, len(comments))}
 }
 
-// head claims the whole-line comments that have come due at the token at i:
-// the ones written directly above it, and any that a construct in between
-// left behind because it renders nothing.
-func (c *commentSet) head(i int) []string {
+// head claims whole-line comments pointing at tokens from start through end.
+func (c *commentSet) head(start, end int) []string {
 	var out []string
 	for n := range c.all {
 		cm := &c.all[n]
-		if c.claimed[n] || !cm.OwnLine || cm.Next > i {
+		if c.claimed[n] || !cm.OwnLine || cm.Next < start || cm.Next > end {
 			continue
 		}
 		c.claimed[n] = true
@@ -47,8 +45,7 @@ func (c *commentSet) head(i int) []string {
 // line claims the comment trailing a node that spans the tokens from start
 // to end. A comment trailing a line further down belongs to a node nested in
 // this one and was claimed while that node was parsed, so what is left here
-// is the node's own; the last of them wins if a flow collection left more
-// than one behind.
+// is the node's own; the last of them wins.
 func (c *commentSet) line(start, end int) string {
 	out := ""
 	for n := range c.all {

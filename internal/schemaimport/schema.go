@@ -274,17 +274,7 @@ func (im *importer) allOf(n *yaml.Node, path string) *typ {
 		}
 	}
 	if len(m.merges) > 0 {
-		fields := m.fields[:0]
-		for _, f := range m.fields {
-			if f.implied {
-				if f.t = im.inherited(m.merges, f.name, path); f.t == nil {
-					im.warn(path+"."+f.name, "it is required, which is not imported, since no schema it merges declares it")
-					continue
-				}
-			}
-			fields = append(fields, f)
-		}
-		m.fields = fields
+		im.inherit(m, path)
 	}
 	return &typ{mapping: m, admits: []string{"mapping"}}
 }
@@ -310,19 +300,63 @@ func (m *mapping) add(f field) {
 	}
 }
 
-// inherited answers the type of the property name that one of the schemas
-// merges declares, or nil, warning about nothing translating it has warned
-// about already.
-func (im *importer) inherited(merges []string, name, path string) *typ {
-	for _, merge := range slices.Backward(merges) {
-		if p := get(get(im.defs[merge], "properties"), name); p != nil {
-			warnings := len(im.warnings)
-			t := im.convert(p, path+"."+name, false)
-			im.warnings = im.warnings[:warnings]
-			return t
+// A yak merge takes the last declaration, but allOf keeps a requirement
+// from any part, even when another part supplies the property's type.
+func (im *importer) inherit(m *mapping, path string) {
+	props := map[string]*yaml.Node{}
+	required := map[string]bool{}
+	active := map[*yaml.Node]bool{}
+	var visit func(*yaml.Node)
+	visit = func(n *yaml.Node) {
+		if name, ok := im.refName(n); ok {
+			n = im.defs[name]
+		}
+		n = deref(n)
+		if active[n] {
+			return
+		}
+		active[n] = true
+		for _, part := range deref(get(n, "allOf")).Content {
+			visit(part)
+		}
+		delete(active, n)
+		properties := deref(get(n, "properties")).Content
+		for i := 0; i+1 < len(properties); i += 2 {
+			name := properties[i].Value
+			props[name] = properties[i+1]
+			if required[name] {
+				m.add(field{name: name, implied: true})
+			}
+		}
+		for _, r := range deref(get(n, "required")).Content {
+			required[r.Value] = true
 		}
 	}
-	return nil
+	for _, name := range m.merges {
+		visit(im.defs[name])
+	}
+	fields := m.fields[:0]
+	for _, f := range m.fields {
+		if required[f.name] {
+			f.optional = false
+		}
+		if f.implied {
+			p := props[f.name]
+			if p == nil {
+				im.warn(path+"."+f.name, "it is required, which is not imported, since no schema it merges declares it")
+				continue
+			}
+			// The original declaration already reports its warnings.
+			warnings := len(im.warnings)
+			f.t = im.convert(p, path+"."+f.name, false)
+			im.warnings = im.warnings[:warnings]
+			if d := get(p, "default"); d != nil {
+				f.def, _ = value(d)
+			}
+		}
+		fields = append(fields, f)
+	}
+	m.fields = fields
 }
 
 // anyOf translates the alternatives the keyword of n lists into a union.
@@ -441,7 +475,7 @@ func (im *importer) object(n *yaml.Node, path string, root bool) *mapping {
 	props, extra := get(n, "properties"), get(n, "additionalProperties")
 	preserve := isTrue(get(n, "x-kubernetes-preserve-unknown-fields"))
 	embedded := isTrue(get(n, "x-kubernetes-embedded-resource"))
-	open := preserve || (im.open && (extra == nil || isTrue(extra)))
+	open := preserve || isTrue(extra) || (im.open && extra == nil)
 	if props == nil && get(n, "required") == nil && (extra == nil || im.open) && open && !root && !embedded {
 		return nil
 	}

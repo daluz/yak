@@ -1,0 +1,11 @@
+fresh:
+  y: 2
+read:
+  y: 2
+original: {}
+self:
+  copy: 2
+  n: 2
+bound:
+  copy: 2
+  n: 2

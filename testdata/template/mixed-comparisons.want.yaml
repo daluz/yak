@@ -1,0 +1,10 @@
+equal: true
+distinct: true
+ordered: true
+negative: true
+fraction: true
+upper: true
+lower: true
+below: true
+integersFirst: 2
+floatFirst: 2

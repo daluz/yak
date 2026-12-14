@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"math/big"
 	"path/filepath"
 	"reflect"
 	"sort"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -20,8 +21,8 @@ import (
 	"github.com/daluz/yak/internal/render"
 )
 
-// TestFormatsAgree renders every fixture in every format and checks that
-// they all describe the same documents.
+// TestFormatsAgree checks that every format that can represent a fixture
+// describes the same documents.
 //
 // The golden files pin down how each format looks; this pins down what it
 // means. An escape written wrongly, a fold that loses a newline or a TOML
@@ -60,16 +61,22 @@ func TestFormatsAgree(t *testing.T) {
 			}
 			want := decode(t, render.FormatYAML, out)
 
+			// TestTemplateGolden requires these renders to fail with the
+			// exact recorded diagnostic.
+			wantErr := map[render.Format]bool{}
+			for _, c := range goldenCases(t, dir, name) {
+				if c.wantErr {
+					wantErr[c.format] = true
+				}
+			}
 			for _, f := range render.Formats {
-				if f == render.FormatYAML {
+				if f == render.FormatYAML || wantErr[f] {
 					continue
 				}
 				t.Run(f.String(), func(t *testing.T) {
 					out, err := render1(f)
 					if err != nil {
-						// A format that cannot hold this document at all
-						// is the business of the golden files.
-						t.Skipf("not representable as %s: %v", f, err)
+						t.Fatalf("rendering as %s: %v", f, err)
 					}
 					got := decode(t, f, out)
 					if !reflect.DeepEqual(got, want) {
@@ -151,12 +158,47 @@ func parseFormat(f render.Format, out []byte) ([]any, error) {
 }
 
 func unmarshalJSON(out []byte) ([]any, error) {
+	dec := json.NewDecoder(bytes.NewReader(out))
+	dec.UseNumber()
 	var doc any
-	if err := json.Unmarshal(out, &doc); err != nil {
+	if err := dec.Decode(&doc); err != nil {
 		return nil, err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("trailing data after JSON value")
 	}
 	return []any{doc}, nil
 }
+
+func TestFormatNumbers(t *testing.T) {
+	for _, tc := range []struct {
+		yaml, json string
+		equal      bool
+	}{
+		{"3", "3.0", true},
+		{"3.0", "3", true},
+		{"0.3", "3e-1", true},
+		{"3", `"3"`, false},
+		{"9007199254740993", "9007199254740993", true},
+		{"9007199254740993", "9007199254740992", false},
+	} {
+		y := decode(t, render.FormatYAML, []byte(tc.yaml))
+		j := decode(t, render.FormatJSON, []byte(tc.json))
+		if reflect.DeepEqual(y, j) != tc.equal {
+			t.Errorf("YAML %s and JSON %s: want equal=%t", tc.yaml, tc.json, tc.equal)
+		}
+	}
+}
+
+func TestJSONRejectsTrailingData(t *testing.T) {
+	for _, src := range []string{"1 2", "1 garbage"} {
+		if _, err := unmarshalJSON([]byte(src)); err == nil {
+			t.Errorf("accepted %q as a single JSON value", src)
+		}
+	}
+}
+
+type number struct{ value string }
 
 // canonical rewrites decoded documents into a shape that does not depend on
 // the format they came from. Only the numbers really differ: JSON has one
@@ -189,20 +231,18 @@ func canonical(v any) any {
 			out[i] = canonical(val)
 		}
 		return out
-	case int:
-		return number(float64(t))
-	case int64:
-		return number(float64(t))
-	case float64:
-		return number(t)
+	case int, int64, uint64, float64, json.Number:
+		// Compare decimal spellings exactly, so 3 and 3.0 agree without
+		// rounding large integers through float64.
+		s := fmt.Sprint(t)
+		if n, ok := new(big.Rat).SetString(s); ok {
+			s = n.RatString()
+		}
+		return number{s}
 	default:
 		return v
 	}
 }
-
-// number spells every number the same way, since JSON cannot say whether 3
-// was written as an integer.
-func number(f float64) string { return strconv.FormatFloat(f, 'g', -1, 64) }
 
 // stripComments removes "//" comments so that a JSON parser can read a
 // rendering that keeps them.

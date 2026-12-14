@@ -33,6 +33,7 @@ schema WidgetV1 =
       metadata:? mapping
       (string): any
     empty:? {}
+    open:? {(string): any}
     "my-field":? boolean
     "if":? string
     "let": string = "say \"hi\" \\(x)"

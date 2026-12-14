@@ -136,6 +136,36 @@ func TestResolveVendored(t *testing.T) {
 	}
 }
 
+func TestSelectedPackageCannotHideMissingRootVendor(t *testing.T) {
+	const lock = "packages:\n  example.com/lib: {source: https://example.com/lib.git, version: v1.0.0, commit: a, hash: h}\n"
+	dir := tree(t, map[string]string{
+		"yak.pkg": "package: {name: root}\n",
+		"sub/yak.pkg": "package: {name: sub}\n" +
+			"dependencies: [{name: lib, source: git+https://example.com/lib.git, version: ^1.0.0}]\n",
+		"sub/yak.lock":                       lock,
+		"sub/vendor/yak.lock":                lock,
+		"sub/vendor/example.com/lib/yak.pkg": "package: {name: lib}\n",
+	})
+	root, err := module.ReadPackage(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := module.ReadPackage(filepath.Join(dir, "sub"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := module.NewContexts(nil)
+	if _, err := parent.Enter(root, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := module.NewContexts(nil).BindPackage(parent, sub); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sub.Locate("lib"); err == nil || !strings.Contains(err.Error(), "run yak sync") {
+		t.Errorf("missing root vendor: got %v, want to be told to run yak sync", err)
+	}
+}
+
 func TestParseSource(t *testing.T) {
 	tests := []struct {
 		target string

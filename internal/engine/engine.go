@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/daluz/yak/internal/ast"
 	"github.com/daluz/yak/internal/ctxfile"
 	"github.com/daluz/yak/internal/eval"
 	"github.com/daluz/yak/internal/module"
@@ -139,11 +140,16 @@ func Render(run eval.Run, src []byte, context eval.Value, w io.Writer, opts rend
 // renderWith renders as Render does, loading modules against the contexts
 // of their packages when contexts is set.
 func renderWith(run eval.Run, src []byte, context eval.Value, w io.Writer, opts render.Options, contexts *module.Contexts) error {
-	run.Format = opts.Format.String()
 	stream, err := parser.Parse(run.FilePath, src)
 	if err != nil {
 		return err
 	}
+	return RenderStream(run, stream, context, w, opts, contexts)
+}
+
+// RenderStream renders an already parsed stream with optional package contexts.
+func RenderStream(run eval.Run, stream *ast.Stream, context eval.Value, w io.Writer, opts render.Options, contexts *module.Contexts) error {
+	run.Format = opts.Format.String()
 	docs := make([]eval.Value, 0, len(stream.Docs))
 	for _, doc := range stream.Docs {
 		loader := module.NewLoader(run.Strict())

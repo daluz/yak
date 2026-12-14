@@ -34,8 +34,6 @@ const (
 
 // Spec is a spec file as it was read.
 type Spec struct {
-	// Path is the spec file.
-	Path string
 	// Output is the directory every output path is relative to.
 	Output             string
 	Format             string
@@ -98,11 +96,16 @@ func evaluate(path string, src []byte) (eval.Value, error) {
 	if len(stream.Docs) != 1 {
 		return nil, fmt.Errorf("%s: a spec file holds one document, not %d", path, len(stream.Docs))
 	}
-	if m, ok := stream.Docs[0].Body.(*ast.Mapping); ok {
-		for _, b := range m.Binds {
-			if _, ok := b.Value.(*ast.Schema); ok && b.Name == ast.SchemaContext {
-				return nil, fmt.Errorf("%s: a spec file has no context, so it cannot declare a schema for it", b.Pos())
-			}
+	var binds []*ast.Binding
+	switch body := stream.Docs[0].Body.(type) {
+	case *ast.Mapping:
+		binds = body.Binds
+	case *ast.Let:
+		binds = body.Binds
+	}
+	for _, b := range binds {
+		if _, ok := b.Value.(*ast.Schema); ok && b.Name == ast.SchemaContext {
+			return nil, fmt.Errorf("%s: a spec file has no context, so it cannot declare a schema for it", b.Pos())
 		}
 	}
 	workdir, err := os.Getwd()
@@ -110,8 +113,9 @@ func evaluate(path string, src []byte) (eval.Value, error) {
 		return nil, fmt.Errorf("finding the working directory: %w", err)
 	}
 	run := eval.Run{FilePath: path, Workdir: workdir, NonStrict: true}
+	contexts := engine.NewContexts(run.NonStrict, run.SkipChecks)
 	var buf bytes.Buffer
-	if err := engine.Render(run, src, eval.NewObject(), &buf, render.DefaultOptions()); err != nil {
+	if err := engine.RenderStream(run, stream, eval.NewObject(), &buf, render.DefaultOptions(), contexts); err != nil {
 		return nil, err
 	}
 	return ctxfile.ValueYAML(path, buf.Bytes())
@@ -155,7 +159,7 @@ func decode(file string, v eval.Value) (*Spec, error) {
 	if !ok {
 		return nil, fmt.Errorf("%s: a spec file must hold a mapping, found %s", file, v.TypeName())
 	}
-	s := &Spec{Path: file, Output: "build"}
+	s := &Spec{Output: "build"}
 	context := eval.NewObject()
 	for _, f := range top.Fields() {
 		name := f.Name

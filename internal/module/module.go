@@ -38,12 +38,21 @@ const (
 // Resolve returns the file that path names when it is imported by the file
 // at from.
 func Resolve(from string, path []string) (string, error) {
+	return resolve(from, path, nil)
+}
+
+func resolve(from string, path []string, roots *vendorRoots) (string, error) {
 	dir, segs := filepath.Dir(from), path
 	pkg, err := FindPackage(dir)
 	if err != nil {
 		return "", err
 	}
 	if pkg != nil {
+		if roots != nil {
+			if err := roots.bind(pkg); err != nil {
+				return "", err
+			}
+		}
 		dir = pkg.Root()
 		target, rest, err := pkg.resolve(path)
 		switch {
@@ -133,6 +142,9 @@ type Package struct {
 	Dependencies map[string]string
 	// Versions maps the remote dependencies onto their version specs.
 	Versions map[string]string
+	// vendorRoot is the package sharing its vendor directory with this
+	// package, when the rendering's entry point is known.
+	vendorRoot string
 }
 
 // Root is the directory of the package.
@@ -229,6 +241,11 @@ func ParsePackage(path string, src []byte) (*Package, error) {
 	if err := dec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	if err := dec.Decode(new(yaml.Node)); err == nil {
+		return nil, fmt.Errorf("%s: it holds more than one document", path)
+	} else if !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
 	if doc.Package.Name == "" {
 		return nil, fmt.Errorf("%s: the package has no name; give it one as package.name", path)
 	}
@@ -277,6 +294,9 @@ func dependency(pkg *Package, label string, n *yaml.Node) error {
 		k, v := n.Content[i].Value, n.Content[i+1]
 		if k != "name" && k != "source" && k != "version" {
 			return fmt.Errorf("%s.%s is not a key of a dependency; it takes name, source and version", label, k)
+		}
+		if _, ok := fields[k]; ok {
+			return fmt.Errorf("%s.%s is given twice", label, k)
 		}
 		if v.Kind != yaml.ScalarNode || v.Tag != "!!str" || v.Value == "" {
 			return fmt.Errorf("%s.%s must be a string", label, k)
@@ -420,7 +440,7 @@ func (p *Package) Locate(name string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("%s maps %q to %w", p.Path, name, err)
 		}
-		vendor, dir, ok := vendored(p.Root(), src.Key)
+		vendor, dir, ok := p.vendored(src.Key)
 		if !ok {
 			return "", fmt.Errorf("%s maps %q to %s, which is not vendored; run yak sync", p.Path, name, target)
 		}

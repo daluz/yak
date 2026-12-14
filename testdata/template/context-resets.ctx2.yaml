@@ -1,0 +1,4 @@
+web: null
+---
+web: {name: frontend}
+shared: {env: prod}

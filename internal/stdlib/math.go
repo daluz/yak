@@ -8,9 +8,7 @@ import (
 	"github.com/daluz/yak/internal/module"
 )
 
-// The math module rounds numbers and takes their absolute value. Rounding a float answers an integer, so
-// that its result can count things, and an integer is already as round as it
-// gets.
+// The math module rounds numbers and takes their absolute value.
 func init() {
 	module.Register(module.BuiltinModule{Path: "std.math", Builtins: []*eval.Builtin{
 		builtin("abs", valueParam, abs),
@@ -40,10 +38,13 @@ func round(c call) (eval.Value, error) {
 	}
 	if f, ok := v.(eval.Float); ok {
 		scale := math.Pow(10, float64(digits))
-		if math.IsInf(scale, 0) || math.IsInf(float64(f)*scale, 0) {
+		// At 2^52 a float has no fractional bits left. Dividing back
+		// after scaling can only introduce rounding error.
+		scaled := float64(f) * scale
+		if math.IsInf(scale, 0) || math.Abs(scaled) >= 1<<52 {
 			return f, nil
 		}
-		return eval.Float(math.Round(float64(f)*scale) / scale), nil
+		return eval.Float(math.Round(scaled) / scale), nil
 	}
 	return v, nil
 }

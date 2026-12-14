@@ -15,6 +15,8 @@ round:
   half: math.round(2.5)
   negativeHalf: math.round(-2.5)
   digits: math.round(3.14159, 2)
+  excessiveDigits: math.round(0.1, 300)
+  excessiveNegative: math.round(-123.456, 23)
   zeroHugeDigits: math.round(0.0, 309)
   negativeZeroHugeDigits: math.round(-0.0, 9223372036854775807)
   tinyHugeDigits: math.round(1e-300, 309)

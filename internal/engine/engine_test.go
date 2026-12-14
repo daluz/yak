@@ -201,7 +201,7 @@ func compareGolden(t *testing.T, golden, got string) {
 	}
 	want, err := os.ReadFile(golden)
 	if err != nil {
-		t.Fatalf("reading golden file (run `go test ./... -update` to create it): %v", err)
+		t.Fatalf("reading golden file (run `make update` to create it): %v", err)
 	}
 	if got != string(want) {
 		t.Errorf("output does not match %s\n--- got ---\n%s\n--- want ---\n%s", golden, got, want)

@@ -1,0 +1,13 @@
+let x = 9007199254740992
+let y = 9007199254740993
+let z = 9007199254740992.0
+equal: x == z
+distinct: y != z
+ordered: z < y and y > z
+negative: -y < -z
+fraction: -1.5 < -1 and 1 < 1.5
+upper: 9223372036854775807 < 9223372036854775808.0
+lower: -9223372036854775808 == -9223372036854775808.0
+below: -9223372036854775808 > -1e20
+integersFirst: size(unique([x, y, z]))
+floatFirst: size(unique([z, x, y]))

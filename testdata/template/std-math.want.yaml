@@ -13,6 +13,8 @@ round:
   half: 3
   negativeHalf: -3
   digits: 3.14
+  excessiveDigits: 0.1
+  excessiveNegative: -123.456
   zeroHugeDigits: 0.0
   negativeZeroHugeDigits: -0.0
   tinyHugeDigits: 1e-300

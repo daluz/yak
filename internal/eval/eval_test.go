@@ -294,6 +294,41 @@ func TestMergedEntryLeavesTheMappingItNamedAlone(t *testing.T) {
 	}
 }
 
+func TestSkipChecksDuringSelection(t *testing.T) {
+	const input = `schema Inner = int if (n) => fail("should not run")
+let input = {x: !Inner 1}
+`
+	const match = `v: match input case {x: str} then false case {x: int} then true else false
+`
+	tests := []struct{ name, src, want string }{
+		{"lazy field", input + match, "v: true\n"},
+		{"field read first", input + "first: input.x\n" + match, "first: 1\nv: true\n"},
+		{"union predicate", input + `schema A = {x: int, y: int = 2} if (v) => v.x == 1
+schema U = A | mapping
+v: !U input
+`, "v:\n  x: 1\n  y: 2\n"},
+		{"union shape only", `schema U = {required: int} | {x: str, y: int = 2}
+v: !U {x: 1}
+`, "v:\n  x: 1\n  y: 2\n"},
+		{"no alternative", `schema A = {x: int = 1} if (v) => false
+schema U = A | int
+v: !U {}
+`, "v: {}\n"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			run := eval.Run{FilePath: "test.yak", SkipChecks: true}
+			if err := engine.Render(run, []byte(tc.src), nil, &buf, render.DefaultOptions()); err != nil {
+				t.Fatal(err)
+			}
+			if buf.String() != tc.want {
+				t.Errorf("rendered %q, want %q", buf.String(), tc.want)
+			}
+		})
+	}
+}
+
 func TestConditionals(t *testing.T) {
 	tests := []struct {
 		name    string

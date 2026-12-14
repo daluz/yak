@@ -51,8 +51,8 @@ func keys(c call) (eval.Value, error) {
 		return nil, err
 	}
 	items := make([]*eval.Elem, o.Len())
-	for i, name := range o.Names() {
-		items[i] = eval.Item(eval.String(name))
+	for i, f := range o.Fields() {
+		items[i] = eval.Item(eval.String(f.Name))
 	}
 	return eval.NewArray(items), nil
 }

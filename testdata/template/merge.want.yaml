@@ -43,6 +43,13 @@ entry:
   limits:
     cpu: 1
     memory: 512
+ordered:
+  a:
+    priority: 2
+    first: true
+    other: 3
+  b:
+    new: 2
 # "::" hides everything the merge brings in, which leaves it readable by a
 # reference and out of the output.
 hidden:

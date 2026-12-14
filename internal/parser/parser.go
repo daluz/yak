@@ -52,10 +52,10 @@ type parser struct {
 	comments *commentSet
 }
 
-// takeHead claims the comments written above the current token for the node
-// about to be parsed.
+// takeHead claims the comments above the current token, including any left
+// behind by a construct that renders nothing.
 func (p *parser) takeHead() []string {
-	return p.comments.head(p.i)
+	return p.comments.head(0, p.i)
 }
 
 // takeLine claims the comment trailing a node that began at token start and
@@ -268,6 +268,9 @@ func (p *parser) parseBlockNode() (ast.Node, error) {
 	t := p.cur()
 	if t.Kind == token.Dash {
 		return p.parseBlockSequence(t.Col())
+	}
+	if t.Kind == token.Bang {
+		return p.parseTag(true)
 	}
 	if p.atStatement() {
 		return p.parseLetScope(t.Col(), false)

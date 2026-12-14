@@ -1,0 +1,19 @@
+schema Service = {name: str, replicas: int = 2}
+schema Services = sequence[Service]
+let api =
+  !Service
+    name: "api"
+schema* Config = {name: str}
+!Config
+  name: "web"
+  service:
+    !Service
+      name: "worker"
+  services:
+    !Services
+      -
+        !Service
+          name: "batch"
+      - api
+  inline: !Service {name: "inline"}
+  flow: [!Service {name: "flow"}]

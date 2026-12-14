@@ -45,9 +45,6 @@ func caseSchema(c *ast.Case, env *Env) *schema {
 // skips checks, since the answer decides which case is taken. It answers v
 // with the defaults the type fills in, and whether it matched.
 func matchCase(c *ast.Case, v Value, env *Env) (Value, bool, error) {
-	session := env.doc.session
-	session.choosing++
-	defer func() { session.choosing-- }()
 	at := site{of: fmt.Sprintf("the case at %d:%d", c.Pos().Line, c.Pos().Col), pos: c.Pos(), pending: &[]*Thunk{}}
 	r, err := caseSchema(c, env).settle(v, c.Type, at, false)
 	if err != nil {

@@ -38,13 +38,16 @@ $ DEPLOY_ENV=prod yak spec render release.yakspec
 
 ## Evaluation
 
-The yakspec file is evaluated outside strict mode against an empty context, so
-it can read `std.env` and `std.files` to decide what to render and
-[import modules by their file paths](SPEC.md#modules), and what it
-renders is read back as plain data, as a package context file's is. It holds
-one document, which cannot declare `schema $$`, since there is no context to
-check. The packages it names render in strict mode unless it says
-otherwise.
+The yakspec file is evaluated outside strict mode against an empty context.
+It can read `std.env` and `std.files` and [import modules by their file
+paths](SPEC.md#modules). Imports follow the usual [package context
+rules](SPEC.md#packages). `skipPackageContext` applies only to the packages
+the spec selects for rendering.
+
+What the file renders is read back as plain data, as a package context
+file's is. It holds one document, which cannot declare `schema $$`, since
+there is no context to check. The packages it names render in strict mode
+unless it says otherwise.
 
 ## Keys
 

@@ -1,0 +1,16 @@
+schema A = {x: int = 1} if (v) => false
+schema* B = {y: int = 2}
+schema U = A | B
+
+fresh: !U {}
+let base = {}
+read: !U base
+original: base
+
+schema First = {n: int = 1, copy: int} if (v) => v.copy == 2
+schema Second = {n: int = 2, copy: int} if (v) => v.copy == 2
+schema Choice = First | Second
+self: !Choice {copy: .n}
+bound: !Choice
+  let value = .n
+  copy: value

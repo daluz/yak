@@ -177,11 +177,12 @@ type syncer struct {
 	root   string
 	locked map[string]module.LockEntry
 	// update holds the keys of the repositories whose versions are resolved
-	// again; all resolves every one again. fresh holds those resolved
-	// during this sync.
+	// again; all resolves every one again.
 	update map[string]bool
 	all    bool
-	fresh  map[string]bool
+	// fresh keeps versions resolved during this sync and the requirements
+	// that justified each choice, separate from the original lock.
+	fresh map[string]selection
 	// done holds the repositories vendored so far, by key, and wants the
 	// version specs asked of each.
 	done      map[string]module.LockEntry
@@ -201,7 +202,7 @@ func newSyncer(pkg *module.Package, opts Options) (*syncer, error) {
 		locked:    locked,
 		update:    map[string]bool{},
 		all:       opts.UpdateAll,
-		fresh:     map[string]bool{},
+		fresh:     map[string]selection{},
 		done:      map[string]module.LockEntry{},
 		wants:     map[string][]want{},
 		log:       opts.Log,
@@ -239,30 +240,59 @@ func (s *syncer) vendorPath(key string) string {
 // A want is a version spec that the yak.pkg at from asks of a repository.
 type want struct{ spec, from string }
 
+type selection struct {
+	entry module.LockEntry
+	wants []want
+}
+
 // errReselect stops a pass of sync that reached a spec the version it
 // vendored a repository at does not meet.
 var errReselect = errors.New("reselect")
 
 // sync vendors what pkg depends on, then what that depends on in turn,
-// prunes the vendor directory and writes yak.lock. When a dependency asks
-// for versions of a repository that the one already vendored is not among,
-// it walks again, with every spec met so far, from the start.
+// prunes the vendor directory and writes yak.lock. After a version changes,
+// walk again from the root: only the selected packages contribute specs.
 func (s *syncer) sync(pkg *module.Package) error {
+	var seen []map[string]selection
 	for {
 		err := s.walk(pkg)
-		if !errors.Is(err, errReselect) {
-			if err != nil {
-				return err
-			}
+		if err != nil && !errors.Is(err, errReselect) {
+			return err
+		}
+		if err == nil && !s.dropStaleSelections() {
 			break
 		}
-		maps.Copy(s.locked, s.done)
-		s.done = map[string]module.LockEntry{}
+		for _, prev := range seen {
+			if maps.EqualFunc(prev, s.fresh, func(a, b selection) bool {
+				return a.entry == b.entry && slices.Equal(a.wants, b.wants)
+			}) {
+				return errors.New("dependency versions do not converge")
+			}
+		}
+		seen = append(seen, maps.Clone(s.fresh))
+		clear(s.done)
+		clear(s.wants)
 	}
 	if err := prune(filepath.Join(s.root, module.VendorDir), s.done); err != nil {
 		return err
 	}
 	return writeLock(filepath.Join(s.root, module.LockFile), s.done)
+}
+
+// A discarded package may have ruled out a higher version or the original
+// pin, even if the current version still fits.
+func (s *syncer) dropStaleSelections() bool {
+	retry := false
+	for key := range s.done {
+		for _, w := range s.fresh[key].wants {
+			if !slices.Contains(s.wants[key], w) {
+				delete(s.fresh, key)
+				retry = true
+				break
+			}
+		}
+	}
+	return retry
 }
 
 // walk vendors what pkg depends on, then what that depends on in turn. A
@@ -353,20 +383,32 @@ func (s *syncer) vendor(src module.Source, spec, from string) error {
 			return fmt.Errorf("%s depends on %s, but %s is vendored from %s; depend on one source of a repository",
 				from, src.Repo, src.Key, e.Source)
 		}
-		if !e.Allows(spec) {
-			return errReselect
+		if e.Allows(spec) {
+			return nil
 		}
-		return nil
+		if err := s.fetch(src); err != nil {
+			return err
+		}
+		return errReselect
 	}
 	for key := range s.done {
 		if strings.HasPrefix(key, src.Key+"/") || strings.HasPrefix(src.Key, key+"/") {
 			return fmt.Errorf("cannot vendor both %s and %s, as one would be inside the other", key, src.Key)
 		}
 	}
+	return s.fetch(src)
+}
+
+func (s *syncer) fetch(src module.Source) error {
 	dest := s.vendorPath(src.Key)
 	e, pinned := s.locked[src.Key]
-	pinned = pinned && e.Source == src.Repo && s.meets(src.Key, e) &&
-		(s.fresh[src.Key] || !s.all && !s.update[src.Key])
+	if prev, ok := s.fresh[src.Key]; ok && prev.wants[0] == s.wants[src.Key][0] &&
+		prev.entry.Source == src.Repo && s.meets(src.Key, prev.entry) {
+		e, pinned = prev.entry, true
+	} else {
+		delete(s.fresh, src.Key)
+		pinned = pinned && !s.all && !s.update[src.Key] && e.Source == src.Repo && s.meets(src.Key, e)
+	}
 	if pinned {
 		if h, err := hashDir(dest); err == nil && h == e.Hash {
 			s.done[src.Key] = e
@@ -379,7 +421,6 @@ func (s *syncer) vendor(src module.Source, spec, from string) error {
 		if got.Version, err = s.resolve(src); err != nil {
 			return err
 		}
-		s.fresh[src.Key] = true
 	}
 	if err := os.RemoveAll(dest); err != nil {
 		return err
@@ -409,6 +450,9 @@ func (s *syncer) vendor(src module.Source, spec, from string) error {
 			src.Key, got.Commit, got.Digest, module.LockFile)
 	}
 	s.done[src.Key] = got
+	if !pinned {
+		s.fresh[src.Key] = selection{got, s.wants[src.Key]}
+	}
 	fmt.Fprintf(s.log, "vendored %s at %s (%s)\n", src.Key, got.Version, short(got.Commit+got.Digest))
 	return nil
 }
@@ -567,6 +611,9 @@ func addDependency(pkg *module.Package, name, source, version string) (*module.P
 func editDependencies(pkg *module.Package, edit func(deps *yaml.Node)) (*module.Package, []byte, error) {
 	src, err := os.ReadFile(pkg.Path)
 	if err != nil {
+		return nil, nil, err
+	}
+	if _, err := module.ParsePackage(pkg.Path, src); err != nil {
 		return nil, nil, err
 	}
 	var doc yaml.Node

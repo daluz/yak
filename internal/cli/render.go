@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -260,6 +259,7 @@ func renderDir(dir string, req renderRequest, output string, automatic bool, out
 type renderBatch struct {
 	root    string
 	writers map[string]string
+	sources []string
 	files   []rendered
 	active  map[string]bool
 }
@@ -300,10 +300,37 @@ func (b *renderBatch) write() error {
 	if len(b.files) == 0 {
 		return nil
 	}
+	var sources []fs.FileInfo
+	for _, path := range b.sources {
+		if path == "" {
+			continue
+		}
+		info, err := os.Stat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		sources = append(sources, info)
+	}
 	for _, file := range b.files {
 		for dir := filepath.Dir(file.dest); dir != "."; dir = filepath.Dir(dir) {
 			if _, ok := b.writers[dir]; ok {
 				return fmt.Errorf("%s would be both a file and a directory", filepath.Join(b.root, dir))
+			}
+		}
+		dest := filepath.Join(b.root, file.dest)
+		info, err := os.Stat(dest)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		for _, source := range sources {
+			if os.SameFile(info, source) {
+				return fmt.Errorf("%s would overwrite source %s", dest, source.Name())
 			}
 		}
 	}
@@ -361,19 +388,7 @@ func fetchRemote(ref, tmp string, fetch deps.Options) (string, error) {
 	return dir, nil
 }
 
-// sourcesIn lists the files beneath dir that end in one of exts, leaving out
-// whatever is hidden and the vendor directory of a package.
-func sourcesIn(dir string, exts ...string) ([]string, error) {
-	var files []string
-	err := walkSources(dir, func(path string, d fs.DirEntry) error {
-		if !d.IsDir() && slices.ContainsFunc(exts, func(ext string) bool { return strings.HasSuffix(path, ext) }) {
-			files = append(files, path)
-		}
-		return nil
-	})
-	return files, err
-}
-
+// walkSources skips hidden paths and the vendor directory of a package.
 func walkSources(dir string, visit func(string, fs.DirEntry) error) error {
 	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -400,7 +415,14 @@ func modulesAt(path string) ([]string, error) {
 	if info, err := os.Stat(path); err != nil || !info.IsDir() {
 		return []string{path}, nil
 	}
-	files, err := sourcesIn(path, module.Ext, module.ExtLibrary)
+	var files []string
+	err := walkSources(path, func(file string, d fs.DirEntry) error {
+		ext := filepath.Ext(file)
+		if !d.IsDir() && (ext == module.Ext || ext == module.ExtLibrary) {
+			files = append(files, file)
+		}
+		return nil
+	})
 	if err == nil && len(files) == 0 {
 		err = fmt.Errorf("no %s templates or %s libraries beneath %s", module.Ext, module.ExtLibrary, path)
 	}

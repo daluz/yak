@@ -1,0 +1,15 @@
+name: web
+service:
+  name: worker
+  replicas: 2
+services:
+  - name: batch
+    replicas: 2
+  - name: api
+    replicas: 2
+inline:
+  name: inline
+  replicas: 2
+flow:
+  - name: flow
+    replicas: 2

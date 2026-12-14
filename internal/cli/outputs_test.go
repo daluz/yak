@@ -74,6 +74,34 @@ dependencies: [{name: stats, source: ../stats}]
 	}
 }
 
+func TestSpecImportsApplyPackageContexts(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "config/yak.pkg", `package: {name: config}
+dependencies: [{name: lib, source: ../lib}]
+`)
+	write(t, dir, "config/env.yakl", "import lib.info\nenv: info.env\n")
+	write(t, dir, "lib/yak.pkg", "package: {name: lib}\nhooks: {context: defaults.yak}\n")
+	write(t, dir, "lib/defaults.yak", "env: \"prod\"\n")
+	write(t, dir, "lib/info.yakl", "env: $$?.env ?? \"dev\"\n")
+	write(t, dir, "web/yak.pkg", "package: {name: web}\nhooks: {outputs: outputs.yak}\n")
+	write(t, dir, "web/outputs.yak", `- template: "main.yak"
+- if $$.env == "prod" then {template: "cache.yak"}
+`)
+	write(t, dir, "web/main.yak", "env: $$.env\n")
+	write(t, dir, "web/cache.yak", "cache: true\n")
+	spec := write(t, dir, "release.yakspec", `import config = "config/env.yakl"
+context: {env: config.env}
+packages: [{source: "web"}]
+`)
+	if _, err := run(t, "spec", "render", spec); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"web/main.yaml": "env: prod\n", "web/cache.yaml": "cache: true\n"}
+	if got := readAll(t, filepath.Join(dir, "build")); !maps.Equal(got, want) {
+		t.Errorf("wrote %v, want %v", got, want)
+	}
+}
+
 func TestSpecOutputInstances(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "web/yak.pkg", `package: {name: web}
@@ -174,6 +202,55 @@ dependencies:
 	}
 	if got := readAll(t, filepath.Join(dir, "backend")); !maps.Equal(got, want) {
 		t.Errorf("vendored package wrote %v, want %v", got, want)
+	}
+}
+
+func TestOutputsProtectSources(t *testing.T) {
+	for _, tc := range []struct{ output, dir string }{
+		{"app.yak", ""},
+		{"unused.yak", "sub"},
+		{".hooks/context.yak", ""},
+		{".hooks/outputs.yak", ""},
+	} {
+		t.Run(tc.output, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Chdir(dir)
+			write(t, dir, "yak.pkg", `package: {name: app}
+hooks: {context: .hooks/context.yak, outputs: .hooks/outputs.yak}
+`)
+			write(t, dir, ".hooks/context.yak", `n: 1`)
+			write(t, dir, ".hooks/outputs.yak", `[
+  {template: "app.yak"},
+  {template: "app.yak", output: "`+tc.output+`"}
+]`)
+			write(t, dir, "app.yak", `n: $$.n`)
+			write(t, dir, "sub/unused.yak", `fail("unused")`)
+			before := readAll(t, dir)
+			args := []string{"render", ".", "-O"}
+			if tc.dir != "" {
+				args = []string{"render", ".", "--output-dir", filepath.Join(dir, tc.dir)}
+			}
+			if _, err := run(t, args...); err == nil || !strings.Contains(err.Error(), "would overwrite") {
+				t.Errorf("expected a source collision, got %v", err)
+			}
+			if got := readAll(t, dir); !maps.Equal(got, before) {
+				t.Errorf("source collision changed files: %v", got)
+			}
+		})
+	}
+}
+
+func TestOutputsRewriteNonSources(t *testing.T) {
+	dir, out := t.TempDir(), t.TempDir()
+	write(t, dir, "yak.pkg", "package: {name: app}\nhooks: {outputs: outputs.yak}\n")
+	write(t, dir, "outputs.yak", `[{template: "app.yak", output: "app.yak"}]`)
+	write(t, dir, "app.yak", `n: 1 + 1`)
+	write(t, out, "app.yak", "previous\n")
+	if _, err := run(t, "render", dir, "--output-dir", out); err != nil {
+		t.Fatal(err)
+	}
+	if got := readAll(t, out)["app.yak"]; got != "n: 2\n" {
+		t.Errorf("rewritten output = %q", got)
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 
 	"github.com/daluz/yak/internal/ctxfile"
 	"github.com/daluz/yak/internal/engine"
+	"github.com/daluz/yak/internal/module"
 	"github.com/daluz/yak/internal/parser"
 	"github.com/daluz/yak/internal/render"
 )
@@ -30,7 +31,12 @@ func TestDocExamples(t *testing.T) {
 			}
 			groups := map[string][]block{}
 			var names []string
+			yamlFence := []byte("\n```yaml\n")
+			markedYAML := 0
 			for _, match := range blockRE.FindAllSubmatchIndex(src, -1) {
+				if bytes.HasSuffix(src[match[0]:match[8]], yamlFence) {
+					markedYAML++
+				}
 				name := string(src[match[2]:match[3]])
 				if _, exists := groups[name]; !exists {
 					names = append(names, name)
@@ -44,13 +50,7 @@ func TestDocExamples(t *testing.T) {
 			}
 			// Every YAML block in these two docs must declare its role. Other
 			// formats are checked when explicitly marked as expected output.
-			yamlBlocks := bytes.Count(src, []byte("\n```yaml\n"))
-			markedYAML := 0
-			for _, match := range blockRE.FindAll(src, -1) {
-				if bytes.Contains(match, []byte("\n```yaml\n")) {
-					markedYAML++
-				}
-			}
+			yamlBlocks := bytes.Count(src, yamlFence)
 			if yamlBlocks != markedYAML {
 				t.Fatalf("%d YAML blocks, but %d have example comments", yamlBlocks, markedYAML)
 			}
@@ -85,12 +85,14 @@ func TestDocExamples(t *testing.T) {
 							t.Fatal(err)
 						}
 						switch b.role {
-						case "context", "package":
+						case "context":
 							if _, err := ctxfile.Decode(b.file, []byte(b.body)); err != nil {
 								t.Fatalf("%s:%d: %v", doc, b.line, err)
 							}
-							if b.role == "context" {
-								contexts = append(contexts, path)
+							contexts = append(contexts, path)
+						case "package":
+							if _, err := module.ParsePackage(b.file, []byte(b.body)); err != nil {
+								t.Fatalf("%s:%d: %v", doc, b.line, err)
 							}
 						case "library", "snippet", "spec":
 							if _, err := parser.Parse(b.file, []byte(b.body)); err != nil {

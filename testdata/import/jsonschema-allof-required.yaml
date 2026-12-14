@@ -1,0 +1,30 @@
+title: Service
+$defs:
+  Base:
+    required: [host]
+    properties:
+      host: {type: string}
+      port: {type: integer}
+  Named:
+    allOf:
+      - $ref: "#/$defs/Base"
+      - properties: {name: {type: string}}
+  Override:
+    properties:
+      host: {type: string, minLength: 3}
+  DefaultHost:
+    properties:
+      host: {type: string, default: localhost}
+  Combined:
+    allOf:
+      - $ref: "#/$defs/Base"
+      - $ref: "#/$defs/Override"
+  WithDefault:
+    allOf:
+      - $ref: "#/$defs/Base"
+      - $ref: "#/$defs/DefaultHost"
+allOf:
+  - $ref: "#/$defs/Named"
+properties:
+  host: {type: string, minLength: 1}
+  port: {type: integer}

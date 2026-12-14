@@ -40,6 +40,9 @@ ports:
   numbered: port({port: 80})
   named: port({port: "http"})
 
+let x = {b: "no", a: fail("unreachable")}
+firstMismatch: match x case {a: int, b: int} then 1 else 0
+
 ## Without an "else", a value that no case matches gives null.
 tier:? match "dev"
   case "prod" then "gold"

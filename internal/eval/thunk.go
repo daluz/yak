@@ -1,6 +1,8 @@
 package eval
 
 import (
+	"slices"
+
 	"github.com/daluz/yak/internal/ast"
 	"github.com/daluz/yak/internal/token"
 )
@@ -60,6 +62,11 @@ func (t *Thunk) Value() (Value, error) {
 	}
 
 	s.stack = s.stack[:len(s.stack)-1]
+	for trial := s.trial; trial != nil; trial = trial.outer {
+		if slices.Contains(t.env.self, trial.obj) {
+			trial.reads = append(trial.reads, t)
+		}
+	}
 	t.state = resolved
 	t.val, t.err = v, err
 	return v, err

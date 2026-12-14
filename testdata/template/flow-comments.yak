@@ -1,0 +1,21 @@
+myMap: {
+  # applies to a
+  a: 1, # one
+  b: 2, # two
+}
+other: 3
+items: [
+  # applies to the first item
+  1, # one
+  2, # two
+  3 # three
+] # all items
+nested: {
+  # applies to values
+  values: [
+    # applies to four
+    4, # four
+  ], # values
+  hidden:: 5, # hidden
+  visible: 6 ## note
+}

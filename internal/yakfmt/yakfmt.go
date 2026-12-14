@@ -90,27 +90,21 @@ type printer struct {
 	prevEnd int
 	// indicator records that prev is the "-" of a block sequence item.
 	indicator bool
-	// delta is how far the current line moved from where it was written.
+	// delta is how far the current block's first token moved.
 	delta int
 	// renames holds the spelling of each token that TypeNames respells.
 	renames map[token.Pos]string
 }
 
 func (p *printer) token(t token.Token) {
-	if len(p.lines) == 0 || t.Pos.Line > p.prevEnd {
+	newLine := len(p.lines) == 0 || t.Pos.Line > p.prevEnd
+	if newLine {
 		indent := p.indent(t.Pos.Col)
 		p.delta = indent - (t.Pos.Col - 1)
 		p.newLine(t.Pos.Line, strings.Repeat(" ", indent))
-		p.indicator = t.Kind == token.Dash
 	} else {
 		cur := &p.lines[len(p.lines)-1]
 		cur.code += strings.Repeat(" ", gap(p.prev, t, t.Pos.Col-p.prev.End.Col))
-		if p.indicator {
-			// What follows the "-" of an item is a block of its own, which
-			// the lines below it may continue.
-			p.levels = append(p.levels, level{orig: t.Pos.Col, indent: utf8.RuneCountInString(cur.code)})
-		}
-		p.indicator = p.indicator && t.Kind == token.Dash
 	}
 	cur := &p.lines[len(p.lines)-1]
 	text := string(p.src[p.offset(t.Pos):p.offset(t.End)])
@@ -120,6 +114,16 @@ func (p *printer) token(t token.Token) {
 	if strings.Contains(text, "\n") {
 		text = reindent(text, p.shift(text, t.Pos.Col))
 	}
+	if !newLine && p.indicator {
+		// A compact mapping's scalar counts from the key, but a scalar
+		// directly after "-" still counts from the line's indentation.
+		indent := utf8.RuneCountInString(cur.code)
+		p.levels = append(p.levels, level{orig: t.Pos.Col, indent: indent})
+		if t.Kind != token.Dash {
+			p.delta = indent - (t.Pos.Col - 1)
+		}
+	}
+	p.indicator = t.Kind == token.Dash && (newLine || p.indicator)
 	cur.code += text
 	p.prev = t
 	p.prevEnd = t.End.Line
@@ -231,7 +235,7 @@ func gap(prev, next token.Token, orig int) int {
 // shift answers how far to move the lines after the first of a string that
 // spans lines, written at col: so that they start one level deeper than the
 // block holding the string, or, for a block scalar whose header gives its
-// indentation, as far as the line holding the header moved.
+// indentation, as far as its parent moved.
 func (p *printer) shift(text string, col int) int {
 	header, body, _ := strings.Cut(text, "\n")
 	header = strings.TrimPrefix(header, "r")

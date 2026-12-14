@@ -29,6 +29,8 @@ func TestLoadRefuses(t *testing.T) {
 		{"an unknown format", "format: \"xml\"\npackages: [{source: \"web\"}]\n", `format unknown output format "xml"`},
 		{"two documents", "packages: []\n---\npackages: []\n", "holds one document, not 2"},
 		{"a context schema", "schema $$ = {}\npackages: [{source: \"web\"}]\n", "cannot declare a schema for it"},
+		{"a context schema before a flow mapping", "schema $$ = {}\n{packages: [{source: \"web\"}]}\n", "cannot declare a schema for it"},
+		{"a context schema beside a spread", "---: [{packages: [{source: \"web\"}]}]\nschema $$ = {}\n", "cannot declare a schema for it"},
 		{"the rules of version 1 at the top", "rules: {\"/\": \"out/\"}\npackages: [{source: \"web\"}]\n", "rules is not a key of a spec file"},
 		{"the rules of version 1 in a package", "packages: [{source: \"web\", rules: {}}]\n", "packages[0].rules is not a key of a package"},
 		{"a top-level render", "render: {rules: {\"/\": \"out/\"}}\npackages: [{source: \"web\"}]\n", "render is not a key of a spec file"},

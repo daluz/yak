@@ -1,0 +1,16 @@
+myMap:
+  # applies to a
+  a: 1 # one
+  b: 2 # two
+other: 3
+items: # all items
+  # applies to the first item
+  - 1 # one
+  - 2 # two
+  - 3 # three
+nested:
+  # applies to values
+  values: # values
+    # applies to four
+    - 4 # four
+  visible: 6

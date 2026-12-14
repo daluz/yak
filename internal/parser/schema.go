@@ -433,25 +433,29 @@ func (p *parser) parseTagHead() (*ast.Tag, token.Token, error) {
 	return &ast.Tag{Base: ast.At(bang.Pos), Module: module, Name: name}, p.toks[p.i-1], nil
 }
 
-// parseTag parses a tag written where an operand belongs, which applies to
-// the expression after it on the same line.
-func (p *parser) parseTag() (ast.Node, error) {
-	tag, _, err := p.parseTagHead()
+// parseTag applies a tag to the expression on its line. At the start of a
+// block it may instead apply to a value indented below it.
+func (p *parser) parseTag(block bool) (ast.Node, error) {
+	tag, last, err := p.parseTagHead()
 	if err != nil {
 		return nil, err
 	}
 	switch {
+	case block && !p.atDocBoundary() && !p.sameLine() && p.cur().Col() > tag.Pos().Col:
+		tag.X, err = p.parseEntryValue(tag.Pos().Col, last)
 	case p.atDocBoundary() || !p.sameLine(),
 		p.at(token.Comma), p.at(token.RBracket), p.at(token.RBrace), p.at(token.RParen):
 		return nil, p.errorf(p.prevEnd, "expected a value after %q", "!"+tagName(tag))
+	default:
+		tag.X, err = p.parseExpr()
 	}
-	if tag.X, err = p.parseExpr(); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	return tag, nil
 }
 
-// parseBlockTag parses a tag that a block value starts with. A tag that ends
+// parseBlockTag parses a tag beside a key or sequence dash. A tag that ends
 // its line applies to the block below it, which below parses given the last
 // token of the tag; any other applies to the rest of its line.
 func (p *parser) parseBlockTag(below func(name token.Token) (ast.Node, error)) (ast.Node, error) {

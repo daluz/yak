@@ -472,7 +472,7 @@ func (p *parser) parsePrimary() (ast.Node, error) {
 		return nil, p.errorf(t.Pos, "anchors and aliases are not supported in yak; use a let binding instead")
 
 	case token.Bang:
-		return p.parseTag()
+		return p.parseTag(false)
 
 	default:
 		return nil, p.errorf(t.Pos, "expected a value, found %s", t)
@@ -686,6 +686,16 @@ func (p *parser) parseArgs() ([]ast.Arg, error) {
 	}
 }
 
+// flowComments skips heads belonging to enclosing entries and includes
+// line comments after the comma that nextInList has yet to consume.
+func (p *parser) flowComments(start int) ast.Comments {
+	end := p.i
+	if p.at(token.Comma) {
+		end++
+	}
+	return ast.Comments{Head: p.comments.head(start, start), Line: p.comments.line(start, end)}
+}
+
 func (p *parser) parseFlowSequence() (ast.Node, error) {
 	open := p.next()
 	s := &ast.Sequence{Base: ast.At(open.Pos), Flow: true}
@@ -694,6 +704,7 @@ func (p *parser) parseFlowSequence() (ast.Node, error) {
 		if !more {
 			return s, err
 		}
+		start := p.i
 		item, err := p.parseExpr()
 		if err != nil {
 			return nil, err
@@ -701,7 +712,7 @@ func (p *parser) parseFlowSequence() (ast.Node, error) {
 		if len(s.Items) == 0 && p.atKeyword(token.KeywordFor) {
 			return p.parseSeqComp(open, item)
 		}
-		s.Items = append(s.Items, &ast.Item{Value: item})
+		s.Items = append(s.Items, &ast.Item{Comments: p.flowComments(start), Value: item})
 	}
 }
 
@@ -713,6 +724,7 @@ func (p *parser) parseFlowMapping() (ast.Node, error) {
 		if !more {
 			return m, err
 		}
+		start := p.i
 		entry, err := p.parseEntryHead()
 		if err != nil {
 			return nil, err
@@ -726,6 +738,7 @@ func (p *parser) parseFlowMapping() (ast.Node, error) {
 		if len(m.Entries) == 0 && p.atKeyword(token.KeywordFor) {
 			return p.parseMapComp(open, entry)
 		}
+		entry.Comments = p.flowComments(start)
 		m.Entries = append(m.Entries, entry)
 	}
 }

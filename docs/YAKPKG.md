@@ -5,8 +5,8 @@
 </p>
 
 A [package](SPEC.md#packages) is a directory with a `yak.pkg` file at its
-root, which names the package and lists what it depends on. It is plain
-YAML, not yak, and a key it does not know is an error.
+root, which names the package and lists what it depends on. It holds one
+plain YAML document, not yak. Unknown and repeated keys are errors.
 [`yak package init`](CLI.md#yak-package-init) writes one, and
 [`yak add`](CLI.md#yak-add) and [`yak remove`](CLI.md#yak-remove) edit its
 dependencies.
@@ -155,5 +155,6 @@ For example, to render `shared` once per enabled tenant:
 ```
 
 Entries can reuse a source, but two outputs cannot write the same file.
+An output cannot overwrite a discovered template or a declared hook.
 The plan affects neither what `yak sync` vendors nor what a template can
 import. Rendering a single template does not consult the plan.

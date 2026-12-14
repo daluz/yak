@@ -2,6 +2,7 @@ package eval
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -142,6 +143,13 @@ type site struct {
 	// case to run them all before it decides that it matches. It is nil
 	// everywhere else.
 	pending *[]*Thunk
+	// choosing is true only while a union is picking an alternative.
+	// Its lazy fields share the flag, but a tag they read does not.
+	choosing *bool
+}
+
+func (s *schema) skipping(at site) bool {
+	return s.env.doc.run.SkipChecks && at.pending == nil && (at.choosing == nil || !*at.choosing)
 }
 
 func (w site) String() string {
@@ -160,12 +168,14 @@ func (w site) field(name string, pos token.Pos) site {
 	if w.path != "" {
 		path = w.path + "." + name
 	}
-	return site{of: w.of, path: path, pos: w.at(pos), pending: w.pending}
+	w.path, w.pos = path, w.at(pos)
+	return w
 }
 
 // item is the site of the item at index i.
 func (w site) item(i int, pos token.Pos) site {
-	return site{of: w.of, path: fmt.Sprintf("%s[%d]", w.path, i), pos: w.at(pos), pending: w.pending}
+	w.path, w.pos = fmt.Sprintf("%s[%d]", w.path, i), w.at(pos)
+	return w
 }
 
 // at answers pos, or where the enclosing value was written when pos is not
@@ -201,7 +211,7 @@ func mismatch(at site, want string, v Value) *Error {
 // that skips checks lets any value through, and only fills in defaults.
 func (s *schema) check(v Value, t ast.Node, at site, fresh bool) (Value, error) {
 	session := s.env.doc.session
-	skip := session.skipping()
+	skip := s.skipping(at)
 	switch t := t.(type) {
 	case *ast.TypeRef:
 		if t.Builtin() {
@@ -270,8 +280,9 @@ func (s *schema) check(v Value, t ast.Node, at site, fresh bool) (Value, error) 
 			// The alternative still decides which defaults are filled in,
 			// so it is picked as it would be, and only a value that fits
 			// none goes through as it is.
-			session.choosing++
-			defer func() { session.choosing-- }()
+			choosing := true
+			at.choosing = &choosing
+			defer func() { choosing = false }()
 		}
 		var deep error
 		for _, alt := range t.Alts {
@@ -340,16 +351,44 @@ func (s *schema) lazy(t *Thunk, typ ast.Node, at site, optional bool) *Thunk {
 	return checked
 }
 
+type unionTrial struct {
+	outer *unionTrial
+	obj   *Object
+	reads []*Thunk
+}
+
+// tryFresh keeps the object that "." names, undoing both its fields and
+// any reads of its defaults through local bindings on rejection.
+func (s *schema) tryFresh(obj *Object, t ast.Node, at site) (Value, error) {
+	original := *obj
+	*obj = *copyMapping(obj)
+	session := s.env.doc.session
+	trial := &unionTrial{outer: session.trial, obj: obj}
+	session.trial = trial
+	r, err := s.check(obj, t, at, true)
+	session.trial = trial.outer
+	if err != nil {
+		*obj = original
+		for _, t := range trial.reads {
+			t.state, t.val, t.err = pending, nil, nil
+		}
+	}
+	return r, err
+}
+
 // settle checks v against t as check does. When at collects pending checks,
 // it runs every one the check leaves before answering, so that a misfit
 // anywhere in v is reported now.
 func (s *schema) settle(v Value, t ast.Node, at site, fresh bool) (Value, error) {
+	if fresh {
+		return s.tryFresh(v.(*Object), t, at)
+	}
 	if at.pending == nil {
-		return s.check(v, t, at, fresh)
+		return s.check(v, t, at, false)
 	}
 	var pending []*Thunk
 	at.pending = &pending
-	r, err := s.check(v, t, at, fresh)
+	r, err := s.check(v, t, at, false)
 	for err == nil && len(pending) > 0 {
 		next := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
@@ -365,13 +404,21 @@ type typeField struct {
 	decl  *ast.TypeMember
 }
 
+func copyMapping(obj *Object) *Object {
+	target := NewObject()
+	for _, f := range obj.Fields() {
+		target.Add(f)
+	}
+	return target
+}
+
 // checkMapping checks the shape of a mapping: every field it needs is there,
 // and every key it holds is one the type declares, unless the schema is
 // open. A field written with ":?" whose value is null counts as left out,
 // and a hidden one is not checked at all. The values are checked when they
 // are read, and a default is evaluated with "." naming the checked mapping.
 func (s *schema) checkMapping(v Value, t *ast.TypeMapping, at site, fresh bool) (Value, error) {
-	skip := s.env.doc.session.skipping()
+	skip := s.skipping(at)
 	obj, ok := v.(*Object)
 	if !ok {
 		if skip {
@@ -390,10 +437,12 @@ func (s *schema) checkMapping(v Value, t *ast.TypeMapping, at site, fresh bool) 
 		names[i] = m.decl.Name
 	}
 
-	// check records the type each field of obj is checked against, by its
-	// position, and defaulted the fields that take a default instead.
-	check := map[int]typeField{}
-	defaulted := map[int]typeField{}
+	// Keep the checks in the input's field order, including defaults
+	// that replace a null ":?" entry.
+	check := make([]struct {
+		field      typeField
+		useDefault bool
+	}, obj.Len())
 	present := map[string]bool{}
 	for i, f := range obj.Fields() {
 		if f.Hidden {
@@ -408,7 +457,7 @@ func (s *schema) checkMapping(v Value, t *ast.TypeMapping, at site, fresh bool) 
 			if _, null := fv.(Null); null {
 				if isDeclared && m.decl.Default != nil {
 					present[f.Name] = true
-					defaulted[i] = m
+					check[i].field, check[i].useDefault = m, true
 				}
 				continue
 			}
@@ -417,7 +466,7 @@ func (s *schema) checkMapping(v Value, t *ast.TypeMapping, at site, fresh bool) 
 		switch {
 		case isDeclared:
 			present[f.Name] = true
-			check[i] = m
+			check[i].field = m
 		case keys != nil:
 			if _, err := keys.owner.check(String(f.Name), keys.decl.Key, fieldAt, false); err != nil && !skip {
 				if e, ok := err.(*Error); !ok || e.misfit == 0 {
@@ -426,7 +475,7 @@ func (s *schema) checkMapping(v Value, t *ast.TypeMapping, at site, fresh bool) 
 				return nil, misfit(deepMisfit, fieldAt.pos, "%s has a key %q, which is not %s",
 					at, f.Name, describe(keys.decl.Key))
 			}
-			check[i] = *keys
+			check[i].field = *keys
 		case !s.decl.Open && !skip:
 			return nil, misfit(deepMisfit, fieldAt.pos, "%s has no field %q%s", at, f.Name, declaredFields(names))
 		}
@@ -439,23 +488,33 @@ func (s *schema) checkMapping(v Value, t *ast.TypeMapping, at site, fresh bool) 
 
 	target := obj
 	if !fresh {
-		target = NewObject()
-		for _, f := range obj.Fields() {
-			target.Add(f)
+		target = copyMapping(obj)
+	}
+	// settle pops a stack. Reverse only this mapping's pending checks.
+	start := 0
+	if at.pending != nil {
+		start = len(*at.pending)
+	}
+	for i, c := range check {
+		m := c.field
+		if m.decl == nil {
+			continue
 		}
-	}
-	for i, m := range check {
 		f := target.fields[i]
-		f.Value = m.owner.lazy(f.Value, m.decl.Type, at.field(f.Name, f.Value.pos), m.decl.Optional)
-	}
-	for i, m := range defaulted {
-		f := target.fields[i]
-		f.Value = m.owner.defaulted(target, m, at.field(f.Name, f.Value.pos))
+		fieldAt := at.field(f.Name, f.Value.pos)
+		if c.useDefault {
+			f.Value = m.owner.defaulted(target, m, fieldAt)
+		} else {
+			f.Value = m.owner.lazy(f.Value, m.decl.Type, fieldAt, m.decl.Optional)
+		}
 	}
 	for _, m := range fields {
 		if _, written := obj.Lookup(m.decl.Name); !written && m.decl.Default != nil {
 			target.Set(m.decl.Name, false, m.owner.defaulted(target, m, at.field(m.decl.Name, m.decl.Default.Pos())))
 		}
+	}
+	if at.pending != nil {
+		slices.Reverse((*at.pending)[start:])
 	}
 	return target, nil
 }
@@ -636,7 +695,7 @@ func checkNames(n ast.Node, env *Env) error {
 		if err := checkBindings(n.Binds, r); err != nil {
 			return err
 		}
-		return checkNames(n.Body, r.last())
+		return checkNames(n.Body, r.at(n.Body.Pos()))
 	case *ast.Tag:
 		if _, err := env.findSchema(n.Module, n.Name, n.Pos(), true); err != nil {
 			return err
