@@ -213,6 +213,7 @@ selector: pick($$.labels, ["app", "tier"])
 | `pick(mapping, keys)` | The entries whose key is one of `keys`. |
 | `omit(mapping, keys)` | The entries whose key is not one of `keys`. |
 | `visible(mapping)` | The entries that are not hidden. |
+| `hidden(mapping)` | The hidden entries, still hidden. |
 | `merge(x, y, deep = true, append = false)` | `x` and `y` merged as [`x << y`](SPEC.md#merging), with the choices below. |
 
 Hidden entries count, as for `size`, and every answer keeps the mapping's
@@ -221,8 +222,10 @@ an error, and `pick` and `omit` keep everything else about an entry, such as
 being hidden. Whether a mapping holds a key is what
 [`in`](SPEC.md#operators) asks.
 
-`visible` leaves out only entries written with `::`; a `:?` entry stays
-whatever its value. `keys(visible(m))` names the keys that are not hidden.
+`hidden` selects entries marked `::` and `visible` selects the rest, including
+`:?` entries whatever their value. Neither reads the values or descends into
+nested mappings. `hidden(m)` renders as `{}`, but `keys(hidden(m))` lists the
+hidden keys.
 
 With its defaults `merge` is `x << y`. `deep = false` lets a mapping in `y`
 replace the one in `x` rather than merging into it. `append = true` joins a

@@ -1400,17 +1400,19 @@ ranked:
 
 ### Mappings
 
-`keys`, `values`, `items`, `pick`, `omit`, `visible` and `merge` work on
-mappings:
+`keys`, `values`, `items`, `pick`, `omit`, `visible`, `hidden` and `merge`
+work on mappings. `hidden` keeps the `::` entries and `visible` keeps the
+rest. The hidden entries stay hidden, but `keys` can still list them:
 
 **Template: `app.yak`** <!-- example: mappings template app.yak -->
 
 ```yaml
-let labels = {app: "web", tier: "frontend", team: "platform"}
+let labels = {app: "web", tier: "frontend", team:: "platform"}
 
-names: keys(labels)
+names: keys(visible(labels))
+hiddenNames: keys(hidden(labels))
 selector: pick(labels, ["app", "tier"])
-rest: omit(labels, ["team"])
+rest: omit(labels, ["app"])
 pairs: items(pick(labels, ["app"]))
 ```
 
@@ -1422,12 +1424,12 @@ renders as:
 names:
   - app
   - tier
+hiddenNames:
   - team
 selector:
   app: web
   tier: frontend
 rest:
-  app: web
   tier: frontend
 pairs:
   - - app

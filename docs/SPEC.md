@@ -293,6 +293,10 @@ services:
     image: alpine:3.20
 ```
 
+The built-ins [`hidden` and `visible`](STDLIB.md#mappings) select the hidden
+entries of a mapping and the rest, respectively, without changing their
+modifiers.
+
 ### Optional fields
 
 `:?` hides an entry only when its value is `null`, so an entry read from the

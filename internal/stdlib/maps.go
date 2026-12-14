@@ -16,7 +16,8 @@ func init() {
 		builtin("items", mapParam, items),
 		builtin("pick", params("mapping", "keys"), selectKeys(true)),
 		builtin("omit", params("mapping", "keys"), selectKeys(false)),
-		builtin("visible", mapParam, visible),
+		builtin("visible", mapParam, selectVisibility(false)),
+		builtin("hidden", mapParam, selectVisibility(true)),
 		builtin("merge", append(params("x", "y"),
 			optional("deep", &ast.Bool{Value: true}), optional("append", &ast.Bool{})), merge),
 	}})
@@ -110,18 +111,20 @@ func selectKeys(keep bool) func(call) (eval.Value, error) {
 	}
 }
 
-// visible answers the mapping without its "::" entries. A ":?" entry stays,
-// since whether it is written out depends on a value that is still lazy.
-func visible(c call) (eval.Value, error) {
-	o, err := c.mapping(0)
-	if err != nil {
-		return nil, err
-	}
-	out := eval.NewObject()
-	for _, f := range o.Fields() {
-		if !f.Hidden {
-			out.Add(f)
+// A ":?" entry counts as visible, since whether it is written out
+// depends on a value that is still lazy.
+func selectVisibility(hidden bool) func(call) (eval.Value, error) {
+	return func(c call) (eval.Value, error) {
+		o, err := c.mapping(0)
+		if err != nil {
+			return nil, err
 		}
+		out := eval.NewObject()
+		for _, f := range o.Fields() {
+			if f.Hidden == hidden {
+				out.Add(f)
+			}
+		}
+		return out, nil
 	}
-	return out, nil
 }

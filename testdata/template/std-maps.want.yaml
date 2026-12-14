@@ -26,3 +26,9 @@ shownKeys:
 kept:
   - a
   - b
+hiddenOnly: {}
+hiddenValues:
+  - hidden
+hiddenKeys:
+  - z
+  - a
